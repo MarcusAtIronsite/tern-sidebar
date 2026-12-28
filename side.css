@@ -156,14 +156,17 @@
 	font-weight: 600;
 }
 
-/* A tab's color: a bar down its left edge and a faint wash. */
-.row.tint {
-	background: color-mix(in srgb, var(--tint) 14%, transparent);
-	box-shadow: inset 3px 0 0 var(--tint);
+/* A tab's color goes on its name, unread dot and spinner. The waiting dot stays orange. The
+   name is mixed with the text color so it reads on light and dark themes. */
+.row.tint .label {
+	color: color-mix(in srgb, var(--tint) 80%, var(--t1));
 }
-.row.tint:hover,
-.row.tint.active {
-	background: color-mix(in srgb, var(--tint) 26%, transparent);
+.row.tint.unread:not(.waiting) .dot {
+	background: var(--tint);
+}
+.row.tint.working .dot {
+	border-color: color-mix(in srgb, var(--tint) 30%, transparent);
+	border-top-color: var(--tint);
 }
 .c-red { --tint: #ef4444; }
 .c-orange { --tint: #f97316; }
@@ -281,4 +284,63 @@
 }
 .gone {
 	display: none;
+}
+
+/* The color menu, measured to match Tern's own menus. */
+.colors {
+	display: flex;
+	flex-direction: column;
+	min-width: 150px;
+	padding: var(--menu-pad);
+	border-radius: 12px;
+	background: var(--pop-fill);
+	backdrop-filter: var(--pop-filter);
+	box-shadow: var(--pop-shadow);
+}
+.colors-back {
+	position: absolute;
+	inset: -4000px;
+	z-index: -1;
+}
+.color {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	width: 100%;
+	height: var(--menu-row);
+	padding: 0 9px;
+	border: 0;
+	border-radius: var(--row-r);
+	background: transparent;
+	color: var(--t1);
+	font-size: var(--fs-chrome);
+	line-height: var(--lh-chrome);
+	text-align: left;
+}
+.color:hover,
+.color:focus {
+	outline: none;
+	background: var(--fill-2);
+}
+.swatch {
+	flex: none;
+	width: 10px;
+	height: 10px;
+	border-radius: 50%;
+	background: var(--tint);
+}
+.c-none .swatch {
+	background: transparent;
+	border: 1.5px solid var(--t3);
+}
+.color-name {
+	flex: 1;
+}
+.color-on,
+.color-on .ico {
+	display: block;
+	flex: none;
+	width: 12px;
+	height: 12px;
+	color: var(--t2);
 }

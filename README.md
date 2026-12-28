@@ -5,9 +5,10 @@ A [Tern](https://stencil.so/tern) plugin that adds its own list of tabs to the s
 - Spinner: working
 - Blue dot: something finished there that you haven't looked at, or you marked it unread. It shows once the chat stops working.
 - Orange dot: an agent is waiting on you
+- A tab's color goes on its name, blue dot and spinner
 - Click a row to go to its tab, or a session's name to fold it. A folded session keeps its dot if something inside is unread.
 - Hover a session for **+** (new tab), or a tab for **×** (close) and a card with its full name, folder, shortcut, CPU and RAM.
-- Right-click a tab: mark unread, rename, color, move, new tab, lock session, close.
+- Right-click a tab: mark unread, rename, color (picked by dot), move, new tab, lock session, close.
 - Right-click a session: new tab, rename, lock, collapse.
 
 Closing asks first when something is running, and a locked session's tabs can't be closed from here.

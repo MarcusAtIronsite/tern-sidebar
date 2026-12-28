@@ -8,6 +8,7 @@ type Group = { id: string, name: string, locked: boolean, collapsed: boolean, ta
 type Model = { groups: { Group }, usage: { id: string, cpu: string, memory: string }? }
 
 local COLORS = { "red", "orange", "yellow", "green", "teal", "blue", "purple", "pink" }
+local COLOR_ROWS = { "red", "orange", "yellow", "green", "teal", "blue", "purple", "pink", "none" }
 
 local groups: { Group } = {}
 local tabs: { [string]: { tab: Tab, group: Group, index: number } } = {} -- by row key
@@ -19,6 +20,16 @@ local TIP_MS = 350
 local over: string? = nil -- the row key under the pointer
 local tip_timer: number? = nil
 local tip_open = false
+
+local colors_for: string? = nil -- the row key the color menu is open for
+local color_focus = "" -- the item the arrow keys are on
+
+local function hide_colors(ui)
+	if colors_for then
+		ui.remove("colors")
+		colors_for = nil
+	end
+end
 
 local function hide_tip(ui)
 	if tip_timer then
@@ -135,6 +146,7 @@ end
 
 local function build(ui, model: Model)
 	hide_tip(ui)
+	hide_colors(ui)
 	if shape ~= "" then
 		ui.remove("root")
 	end
@@ -186,7 +198,8 @@ local function draw(ui, model: Model)
 	fill_tip(ui)
 end
 
-local menu_at = { x = 0, y = 0 }
+local menu_at = { x = 0, y = 0 } -- the right-click, in the window
+local row_at = { 0, 0 } -- and in its row
 
 local function lock_row(g: Group)
 	return if g.locked then { id = "s:unlock", label = "Unlock session" } else { id = "s:lock", label = "Lock session" }
@@ -207,15 +220,59 @@ local function tab_menu(ui, key: string, row)
 	}, menu_at)
 end
 
+-- Tern's menus only take text, so the colors get a small menu of their own, with dots.
 local function color_menu(ui, key: string, row)
-	local items: { any } = {}
-	for _, color in COLORS do
-		local name = string.upper(string.sub(color, 1, 1)) .. string.sub(color, 2)
-		table.insert(items, { id = "color=" .. color, label = if row.tab.color == color then name .. " ✓" else name })
+	hide_colors(ui)
+	colors_for = key
+	add(ui, "colors", "", "div", "colors")
+	ui.attr("colors", "role", "menu")
+	ui.attr("colors", "aria-label", "Tab color")
+	ui.bind("colors", "dismiss")
+	add(ui, "colors:back", "colors", "div", "colors-back") -- a click outside closes it
+	ui.bind("colors:back", "pointerdown")
+	ui.bind("colors:back", "contextmenu")
+	ui.shortcut("colors", "escape", "close")
+	ui.shortcut("colors", "up", "up")
+	ui.shortcut("colors", "down", "down")
+	color_focus = "color:" .. (if row.tab.color ~= "" then row.tab.color else COLORS[1])
+	for _, color in COLOR_ROWS do
+		if color ~= "none" or row.tab.color ~= "" then
+			local item = "color:" .. color
+			local on = color == row.tab.color
+			add(ui, item, "colors", "button", "color c-" .. color)
+			ui.attr(item, "role", "menuitemradio")
+			ui.attr(item, "aria-checked", if on then "true" else "false")
+			ui.bind(item, "click")
+			add(ui, item .. ":dot", item, "span", "swatch")
+			add(ui, item .. ":name", item, "span", "color-name")
+			ui.text(item .. ":name", if color == "none" then "No color" else string.upper(string.sub(color, 1, 1)) .. string.sub(color, 2))
+			if on then
+				add(ui, item .. ":on", item, "span", "color-on")
+				ui.icon(item .. ":on", "check")
+			end
+		end
 	end
-	table.insert(items, "-")
-	table.insert(items, { id = "color=none", label = "No color", disabled = row.tab.color == "" })
-	ui.menu(key, items, menu_at)
+	-- "modal", because only then does it take the keyboard from the terminal.
+	ui.layer("colors", "menu", { focus = color_focus, trap = "modal" })
+	ui.anchor("colors", key, { side = "below", gap = 0, point = row_at })
+end
+
+local function color_event(ui, ev)
+	local key = colors_for
+	local row = key and tabs[key]
+	if ev.ev == "click" and key and row then
+		local color = string.sub(ev.key, #"color:" + 1)
+		hide_colors(ui)
+		ui.send(key, "color", row.tab.id .. "\t" .. color)
+	elseif ev.key == "colors:back" or ev.ev == "dismiss" or ev.value == "close" then
+		hide_colors(ui)
+	elseif ev.ev == "shortcut" and row then
+		local count = if row.tab.color ~= "" then #COLOR_ROWS else #COLORS
+		local at = table.find(COLOR_ROWS, string.sub(color_focus, #"color:" + 1)) or 1
+		at = (at - 1 + (if ev.value == "up" then -1 else 1)) % count + 1
+		color_focus = "color:" .. COLOR_ROWS[at]
+		ui.focus(color_focus)
+	end
 end
 
 local function move_menu(ui, key: string, row)
@@ -288,6 +345,7 @@ local function tab_event(ui, ev, row)
 		end
 	elseif ev.ev == "contextmenu" then
 		menu_at = { x = ev.clientX, y = ev.clientY }
+		row_at = { ev.x, ev.y }
 		tab_menu(ui, ev.key, row)
 	elseif ev.ev == "confirm" then
 		if ev.value == "confirm" then
@@ -296,7 +354,7 @@ local function tab_event(ui, ev, row)
 	elseif ev.ev == "menu" and ev.value ~= "" then
 		local choice, arg = string.match(ev.value, "^([^=]+)=?(.*)$")
 		if choice == "colors" then
-			next_menu(ui, ev.key, color_menu)
+			color_menu(ui, ev.key, row) -- in this event, so it can take the keyboard
 		elseif choice == "move" then
 			next_menu(ui, ev.key, move_menu)
 		elseif choice == "ask-close" then
@@ -331,6 +389,8 @@ return {
 	event = function(ui, ev)
 		if tabs[ev.key] then
 			tab_event(ui, ev, tabs[ev.key])
+		elseif string.sub(ev.key, 1, 6) == "colors" or string.sub(ev.key, 1, 6) == "color:" then
+			color_event(ui, ev)
 		elseif heads[ev.key] then
 			head_event(ui, ev, heads[ev.key])
 		end
