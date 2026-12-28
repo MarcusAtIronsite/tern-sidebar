@@ -1,6 +1,6 @@
 # tern-sidebar
 
-A [Tern](https://stencil.so/tern) plugin that adds its own list of tabs to the sidebar, grouped by session.
+A [Tern](https://stencil.so/tern) plugin that replaces Tern's list of tabs in the sidebar with its own, grouped by session.
 
 - Spinner: working
 - Blue dot: something finished there that you haven't looked at, or you marked it unread. It shows once the chat stops working.
@@ -19,7 +19,7 @@ Closing asks first when something is running, and a locked session's tabs can't 
 tern plugin link ~/Documents/git/tern-sidebar
 ```
 
-After an edit: `tern plugin reload tern-sidebar`. To turn it off: `tern plugin unlink tern-sidebar`.
+After an edit: `tern plugin reload tern-sidebar`. To turn it off and get Tern's list back: `tern plugin unlink tern-sidebar`.
 
 CPU and RAM cover the tab's programs and everything they started. 100% CPU is one full core. They are measured only while you hover.
 
@@ -30,6 +30,6 @@ CPU and RAM cover the tab's programs and everything they started. 100% CPU is on
 | `window.luau` | Reads tabs, panes and agents once a second, keeps unread marks and folds, acts on clicks |
 | `side.luau` | Draws the rows and the right-click menus |
 | `side.css` | How it looks |
-| `frame.css` | Where the panel sits in Tern's sidebar |
+| `frame.css` | Hides Tern's list and filter box, and fills the sidebar with the panel |
 
 Errors show as toasts in Tern and in `~/Library/Logs/Tern/tern.log`.
