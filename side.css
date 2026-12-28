@@ -1,0 +1,284 @@
+/* Sizes and timings follow Tern's own side tab list. */
+.chats {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	overflow-y: auto;
+}
+.group {
+	flex: none;
+	display: flex;
+	flex-direction: column;
+}
+.head {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	width: 100%;
+	height: 28px;
+	padding: 0 10px;
+	border: 0;
+	border-radius: 6px;
+	background: transparent;
+	color: var(--t3);
+	font-size: var(--fs-meta);
+	font-weight: 500;
+	text-align: left;
+	transition: color 0.15s var(--ease);
+}
+.head:hover {
+	color: var(--t2);
+}
+/* Tern draws an icon at 16px unless its svg is sized too, which throws off its center. */
+.chev,
+.chev .ico {
+	flex: none;
+	display: block;
+	width: 10px;
+	height: 10px;
+}
+.chev {
+	opacity: 0.45;
+	transform: rotate(90deg);
+	transition:
+		transform 0.3s var(--out),
+		opacity 0.15s var(--ease);
+}
+.head:hover .chev {
+	opacity: 0.8;
+}
+.group.collapsed .chev {
+	transform: rotate(0deg);
+}
+.name {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+.lock {
+	display: none;
+	flex: none;
+}
+.lock.on {
+	display: block;
+}
+.lock,
+.lock .ico {
+	width: 11px;
+	height: 11px;
+}
+
+/* Folding: the row track goes to nothing while its content is clipped. */
+.items {
+	display: grid;
+	grid-template-rows: 1fr;
+	transition: grid-template-rows 0.35s var(--out);
+}
+.group.collapsed .items {
+	grid-template-rows: 0fr;
+}
+.rows {
+	display: flex;
+	flex-direction: column;
+	gap: 1px;
+	min-height: 0;
+	overflow: hidden;
+	transition: visibility 0s;
+}
+.group.collapsed .rows {
+	visibility: hidden; /* so Tab skips them */
+	transition: visibility 0s 0.35s;
+}
+
+.row {
+	flex: none;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	width: 100%;
+	height: 30px;
+	padding: 0 10px;
+	border: 0;
+	border-radius: 7px;
+	background: transparent;
+	color: var(--t2);
+	text-align: left;
+}
+.row:hover {
+	background: color-mix(in srgb, var(--t1) 6%, transparent);
+}
+.row.active {
+	background: color-mix(in srgb, var(--t1) 11%, transparent);
+	color: var(--t1);
+}
+.dot {
+	flex: none;
+	width: 8px;
+	height: 8px;
+	border-radius: 4px;
+}
+/* Working: a turning ring like Tern's own. It is 2px bigger than the dot, and the
+   margin takes that back so labels stay put. */
+.row.working .dot {
+	width: 10px;
+	height: 10px;
+	margin: -1px;
+	border: 1.5px solid color-mix(in srgb, var(--t1) 20%, transparent);
+	border-top-color: var(--t1);
+	border-radius: 50%;
+	animation: chat-spin 0.9s linear infinite;
+}
+@keyframes chat-spin {
+	to {
+		transform: rotate(360deg);
+	}
+}
+.row.unread .dot,
+.head.unread .dot {
+	background: #3b82f6;
+}
+.row.waiting .dot,
+.head.waiting .dot {
+	background: var(--warn);
+}
+.label {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	font-size: 13px;
+}
+.row.unread .label {
+	color: var(--t1);
+	font-weight: 600;
+}
+
+/* A tab's color: a bar down its left edge and a faint wash. */
+.row.tint {
+	background: color-mix(in srgb, var(--tint) 14%, transparent);
+	box-shadow: inset 3px 0 0 var(--tint);
+}
+.row.tint:hover,
+.row.tint.active {
+	background: color-mix(in srgb, var(--tint) 26%, transparent);
+}
+.c-red { --tint: #ef4444; }
+.c-orange { --tint: #f97316; }
+.c-yellow { --tint: #eab308; }
+.c-green { --tint: #22c55e; }
+.c-teal { --tint: #14b8a6; }
+.c-blue { --tint: #3b82f6; }
+.c-purple { --tint: #a855f7; }
+.c-pink { --tint: #ec4899; }
+
+/* + on a session and × on a tab, shown under the pointer. */
+.act {
+	flex: none;
+	display: grid;
+	place-items: center;
+	color: var(--t3);
+	opacity: 0;
+	transition:
+		opacity 0.15s var(--ease),
+		background-color 0.15s var(--ease),
+		color 0.15s var(--ease);
+}
+.new {
+	width: 22px;
+	height: 22px;
+	margin-right: -6px;
+	border-radius: 6px;
+}
+.new .ico {
+	width: 14px;
+	height: 14px;
+}
+.close {
+	width: 16px;
+	height: 16px;
+	margin-right: -6px;
+	border-radius: 4px;
+}
+.close .ico {
+	width: 10px;
+	height: 10px;
+}
+.group:hover .new,
+.row:hover .close,
+.row.active .close {
+	opacity: 1;
+}
+.act:hover {
+	background: var(--fill-3);
+	color: var(--t1);
+}
+
+.tip {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	max-width: 420px;
+	padding: 9px 12px;
+	border: 1px solid color-mix(in srgb, var(--t1) 14%, transparent);
+	border-radius: 9px;
+	background: var(--bg-2);
+	box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+	color: var(--t1);
+	font-size: 13px;
+	pointer-events: none;
+}
+.tip-top {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+}
+.tip-name {
+	flex: 1;
+	min-width: 0;
+}
+.tip-keys {
+	flex: none;
+	padding: 1px 5px;
+	border-radius: 4px;
+	background: color-mix(in srgb, var(--t1) 10%, transparent);
+	color: var(--t2);
+	font-size: 11px;
+}
+.tip-path {
+	color: var(--t3);
+	font-size: 12px;
+}
+/* The same measurements as the CPU and memory line in Tern's own card. */
+.tip-use {
+	display: flex;
+	align-items: center;
+	gap: 16px;
+	margin-top: 5px;
+	padding-top: 7px;
+	border-top: 1px solid var(--l1);
+}
+.tip-fig {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+}
+.tip-ico,
+.tip-ico svg {
+	display: block;
+	flex: none;
+	width: 14px;
+	height: 14px;
+	color: var(--t2);
+}
+.tip-v {
+	min-width: 44px;
+	color: var(--t1);
+	font: 500 12px/16px var(--sans);
+	font-variant-numeric: tabular-nums;
+}
+.gone {
+	display: none;
+}

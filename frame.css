@@ -1,0 +1,9 @@
+/* Tern sizes the panel to its content at the sidebar's foot, so folding a session would
+   slide every row down. Let Tern's list take what it needs and the panel fill the rest. */
+#sidebar > .tn-vt:not(.tn-vt-ghosts) {
+	flex: 0 1 auto;
+}
+#sidebar > .plugin-mount[data-plugin='tern-sidebar'] {
+	flex: 1 1 auto;
+	min-height: 0;
+}

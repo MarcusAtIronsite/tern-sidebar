@@ -1,0 +1,401 @@
+-- The window half: works out what the panel shows, and acts on its clicks.
+-- side.luau only draws the model it is given.
+
+local MOUNT = "chats"
+local POLL_MS = 1000
+
+-- Tabs marked unread by hand, by tab id. Kept across reloads and restarts.
+local marked: { [string]: boolean } = tern.kv.get("marked") or {}
+-- Sessions folded in this panel, by session id. Tern's own list folds separately.
+local collapsed: { [string]: boolean } = tern.kv.get("collapsed") or {}
+local last_tab: number? = nil
+local last_model = ""
+
+-- The tab under the pointer and what its programs use, measured only while it is hovered.
+local USAGE_MS = 2000
+local TERN = tern.getenv("TERN_EXE") or "/Applications/Tern.app/Contents/MacOS/tern"
+local HOME = tern.getenv("HOME") or ""
+local hovered: number? = nil
+local hover_run = 0 -- goes up with every hover, so an older one's callbacks stop
+local usage: { id: string, cpu: string, memory: string }? = nil
+local pids: { [number]: number | false } = {} -- a pane's program; false when it has none
+
+local function set_marked(tab: number, on: boolean)
+	local key = tostring(tab)
+	if (marked[key] == true) == on then
+		return
+	end
+	marked[key] = if on then true else nil
+	tern.kv.set("marked", marked)
+end
+
+local function label_of(tab): string
+	local label = if tab.name and tab.name ~= "" then tab.name else tab.title
+	label = string.gsub(label, "\u{200B}", "") -- the unread-dot plugin's tag
+	if string.sub(label, 1, 1) == "/" then
+		label = string.match(label, "([^/]+)/*$") or label
+	end
+	return if label == "" then tab.program else label
+end
+
+local function build(cx)
+	local agent: { [number]: string } = {}
+	for _, a in cx.agents:list() do
+		agent[a.pane] = a.state
+	end
+
+	local info: { [number]: { alert: boolean, state: string, running: boolean } } = {}
+	for _, p in cx.session:panes() do
+		if p.tab then
+			local t = info[p.tab] or { alert = false, state = "", running = false }
+			info[p.tab] = t
+			t.alert = t.alert or p.alert == true
+			t.running = t.running or p.running ~= nil
+			local state = agent[p.pane]
+			if state == "waiting_input" then
+				t.state = "waiting"
+			elseif (state == "working" or p.busy) and t.state == "" then
+				t.state = "working"
+			end
+		end
+	end
+
+	local focused = cx.session:focused()
+	local groups, by_id = {}, {}
+	for _, s in cx.sessions:list() do
+		local id = tostring(s.id)
+		local group = { id = id, name = s.name, locked = s.locked, current = s.current, collapsed = collapsed[id] == true, tabs = {} }
+		by_id[s.id] = group
+		table.insert(groups, group)
+	end
+
+	local tabs = cx.session:tabs()
+	table.sort(tabs, function(a, b)
+		return a.position < b.position
+	end)
+	for _, tab in tabs do
+		local group = by_id[tab.session]
+		if group then
+			local t = info[tab.id] or { alert = false, state = "", running = false }
+			table.insert(group.tabs, {
+				id = tostring(tab.id),
+				label = label_of(tab),
+				color = tab.color or "",
+				state = t.state,
+				path = if HOME ~= "" and string.sub(tab.cwd or "", 1, #HOME) == HOME
+					then "~" .. string.sub(tab.cwd or "", #HOME + 1)
+					else tab.cwd or "",
+				keys = if group.current and tab.position <= 9 then "⌘" .. tab.position else "",
+				running = t.running or t.state ~= "", -- closing asks first
+				unread = t.alert or marked[tostring(tab.id)] == true,
+				active = tab.pane == focused,
+			})
+		end
+	end
+	return { groups = groups, usage = usage }
+end
+
+local function refresh(cx)
+	local model = build(cx)
+	local encoded = tern.json.encode(model)
+	if encoded ~= last_model then
+		last_model = encoded
+		tern.ui.update(MOUNT, model)
+	end
+end
+
+local function find(list, id: number)
+	for _, item in list do
+		if item.id == id then
+			return item
+		end
+	end
+	return nil
+end
+
+local function panes_of(cx, tab: number)
+	local panes = {}
+	for _, p in cx.session:panes() do
+		if p.tab == tab then
+			table.insert(panes, p)
+		end
+	end
+	return panes
+end
+
+local function megabytes(bytes: number): string
+	local mb = bytes / 1048576
+	if mb >= 1024 then
+		return string.format("%.1f GB", mb / 1024)
+	end
+	return string.format(if mb < 10 then "%.1f MB" else "%.0f MB", mb)
+end
+
+-- Adds up a tab's programs and everything they started, then again every USAGE_MS.
+local function measure(cx, tab: number, run: number)
+	if run ~= hover_run then
+		return
+	end
+	local roots, missing = {}, nil
+	for _, p in panes_of(cx, tab) do
+		local pid = pids[p.pane]
+		if pid == nil then
+			missing = p.pane
+		elseif pid then
+			table.insert(roots, { pane = p.pane, pid = pid })
+		end
+	end
+	if missing then
+		tern.process.run({ TERN, "process", tostring(missing), "--json" }, { timeout_ms = 3000 }, function(result, later)
+			local ok, info = pcall(tern.json.decode, result.stdout)
+			pids[missing] = if result.status == 0 and ok and type(info.child) == "table" then info.child.pid else false
+			if later then
+				measure(later, tab, run)
+			end
+		end)
+		return
+	end
+	if #roots == 0 then
+		return
+	end
+	cx.procs:list({ limit = 5000 }):next(function(list, _err, later)
+		if run ~= hover_run then
+			return
+		end
+		-- Set before anything can fail, so one bad listing doesn't end the readings.
+		tern.timer(USAGE_MS, function(again)
+			if again then
+				measure(again, tab, run)
+			end
+		end)
+		if not list or not later then
+			return
+		end
+		local by_pid, children = {}, {}
+		for _, p in list.processes do
+			by_pid[p.pid] = p
+			if type(p.parent) == "number" then
+				children[p.parent] = children[p.parent] or {}
+				table.insert(children[p.parent], p.pid)
+			end
+		end
+		local cpu, memory, seen, stack = 0, 0, {}, {}
+		for _, root in roots do
+			if by_pid[root.pid] then
+				table.insert(stack, root.pid)
+			else
+				pids[root.pane] = nil -- restarted: look it up again next time
+			end
+		end
+		while #stack > 0 do
+			local pid = table.remove(stack) :: number
+			local p = by_pid[pid]
+			if p and not seen[pid] then
+				seen[pid] = true
+				cpu += p.cpu
+				memory += p.memory
+				for _, child in children[pid] or {} do
+					table.insert(stack, child)
+				end
+			end
+		end
+		usage = { id = tostring(tab), cpu = string.format("%.1f%%", cpu), memory = megabytes(memory) }
+		refresh(later)
+	end)
+end
+
+-- Measures at once, not after a short tern.timer: those can fire seconds late while
+-- nothing else wakes the window, which left the card without numbers.
+local function hover(cx, tab)
+	hovered = tab.id
+	hover_run += 1
+	usage = nil
+	measure(cx, tab.id, hover_run)
+end
+
+local function unhover(_cx, tab)
+	if hovered == tab.id then
+		hovered = nil
+		hover_run += 1
+		usage = nil
+	end
+end
+
+local function mark_read(cx, tab)
+	set_marked(tab.id, false)
+	for _, p in panes_of(cx, tab.id) do
+		if p.alert then
+			cx.session:clear_alert(p.pane)
+		end
+	end
+end
+
+local function new_tab_in(cx, session)
+	if not session.current then
+		cx.sessions:switch(session.id)
+	end
+	cx:command("new_tab") -- the built-in one, so it opens what your settings say
+end
+
+local function rename_tab(cx, tab)
+	cx:prompt({ value = label_of(tab), placeholder = "Tab name (empty for automatic)", icon = "edit", action = "rename" })
+		:next(function(answer, _err, later)
+			if answer and later then
+				later.layout:name_tab(tab.id, if answer == "" then nil else answer)
+				refresh(later)
+			end
+		end)
+end
+
+local function rename_session(cx, session)
+	cx:prompt({ value = session.name, placeholder = "Session name", icon = "edit", action = "rename" })
+		:next(function(answer, _err, later)
+			if answer and answer ~= "" and later then
+				later.sessions:rename(session.id, answer)
+				refresh(later)
+			end
+		end)
+end
+
+local function set_locked(cx, session, on: boolean)
+	if on then
+		cx.sessions:lock(session.id)
+	else
+		cx.sessions:unlock(session.id)
+	end
+end
+
+-- layout:close ignores session locks and never asks, so check the lock here.
+-- side.luau asks first when something is running.
+local function close_tab(cx, tab)
+	local session = find(cx.sessions:list(), tab.session)
+	if session and session.locked then
+		cx:toast("warning", session.name .. " is locked", "Unlock the session to close its tabs")
+		return
+	end
+	for _, p in panes_of(cx, tab.id) do
+		cx.layout:close(p.pane)
+	end
+end
+
+local function move_to_session(cx, tab, session)
+	local panes = panes_of(cx, tab.id)
+	if #panes == 0 then
+		return
+	end
+	local new, why = cx.layout:move_to_new_tab(panes[1].pane, session.id, { focus = false })
+	if not new then
+		cx:toast("error", "Couldn't move the tab", why)
+		return
+	end
+	for i = 2, #panes do
+		cx.layout:move_to_tab(panes[i].pane, new, { focus = false })
+	end
+	cx.layout:name_tab(new, tab.name)
+	cx.layout:color_tab(new, tab.color)
+	if marked[tostring(tab.id)] then
+		set_marked(tab.id, false)
+		set_marked(new, true)
+	end
+end
+
+local on_tab = {
+	open = function(cx, tab)
+		set_marked(tab.id, false)
+		cx.layout:focus(tab.pane)
+	end,
+	unread = function(_cx, tab)
+		set_marked(tab.id, true)
+	end,
+	read = mark_read,
+	rename = rename_tab,
+	close = close_tab,
+	hover = hover,
+	unhover = unhover,
+	color = function(cx, tab, color)
+		cx.layout:color_tab(tab.id, if color == "none" then nil else color)
+	end,
+	up = function(cx, tab)
+		cx.layout:order_tab(tab.id, tab.position - 1)
+	end,
+	down = function(cx, tab)
+		cx.layout:order_tab(tab.id, tab.position + 1)
+	end,
+	send = function(cx, tab, session_id)
+		local session = find(cx.sessions:list(), tonumber(session_id) or -1)
+		if session then
+			move_to_session(cx, tab, session)
+		end
+	end,
+}
+
+local on_session = {
+	["s:fold"] = function(_cx, session)
+		local key = tostring(session.id)
+		collapsed[key] = if collapsed[key] then nil else true
+		tern.kv.set("collapsed", collapsed)
+	end,
+	["s:new"] = new_tab_in,
+	["s:rename"] = rename_session,
+	["s:lock"] = function(cx, session)
+		set_locked(cx, session, true)
+	end,
+	["s:unlock"] = function(cx, session)
+		set_locked(cx, session, false)
+	end,
+}
+
+tern.ui.mount(MOUNT, {
+	ui = "side",
+	slot = "sidebar.panel",
+	model = { groups = {} },
+	-- `value` is a tab or session id, then a tab character and an argument for some.
+	event = function(ev, cx)
+		local id, arg = string.match(ev.value, "^(%d+)\t?(.*)$")
+		local num = tonumber(id)
+		if not num then
+			return
+		end
+		if on_tab[ev.ev] then
+			local tab = find(cx.session:tabs(), num)
+			if tab then
+				on_tab[ev.ev](cx, tab, arg)
+			end
+		elseif on_session[ev.ev] then
+			local session = find(cx.sessions:list(), num)
+			if session then
+				on_session[ev.ev](cx, session)
+			end
+		end
+		refresh(cx)
+	end,
+	closed = function(reason, err)
+		print("panel closed", reason, err)
+	end,
+})
+
+-- Coming to a tab reads it. Moving between panes of the same tab doesn't, so a
+-- tab marked while you are in it stays marked until you leave and come back.
+tern.on("focus", function(ev, cx)
+	if ev.tab ~= last_tab then
+		last_tab = ev.tab
+		set_marked(ev.tab, false)
+	end
+	refresh(cx)
+end)
+
+local function tick(cx)
+	tern.timer(POLL_MS, tick) -- first, so one failed refresh doesn't stop the loop
+	if cx then
+		if last_tab == nil then
+			local focused = cx.session:focused()
+			for _, tab in cx.session:tabs() do
+				if tab.pane == focused then
+					last_tab = tab.id
+				end
+			end
+		end
+		refresh(cx)
+	end
+end
+tern.timer(100, tick)

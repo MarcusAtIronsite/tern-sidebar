@@ -1,0 +1,338 @@
+-- The panel itself: draws the model from window.luau, one row per tab, and its menus.
+
+type Tab = {
+	id: string, label: string, color: string, state: string, path: string, keys: string,
+	running: boolean, unread: boolean, active: boolean,
+}
+type Group = { id: string, name: string, locked: boolean, collapsed: boolean, tabs: { Tab } }
+type Model = { groups: { Group }, usage: { id: string, cpu: string, memory: string }? }
+
+local COLORS = { "red", "orange", "yellow", "green", "teal", "blue", "purple", "pink" }
+
+local groups: { Group } = {}
+local tabs: { [string]: { tab: Tab, group: Group, index: number } } = {} -- by row key
+local heads: { [string]: Group } = {} -- by header key
+local shape = ""
+local usage: any = nil
+
+local TIP_MS = 350
+local over: string? = nil -- the row key under the pointer
+local tip_timer: number? = nil
+local tip_open = false
+
+local function hide_tip(ui)
+	if tip_timer then
+		ui.cancel(tip_timer)
+		tip_timer = nil
+	end
+	if tip_open then
+		ui.remove("tip")
+		tip_open = false
+	end
+end
+
+local function fill_tip(ui)
+	local row = over and tabs[over]
+	if not tip_open or not row then
+		return
+	end
+	local t = row.tab
+	ui.text("tip:name", t.label)
+	ui.text("tip:keys", t.keys)
+	ui.classes("tip:keys", if t.keys == "" then "gone" else "tip-keys")
+	ui.text("tip:path", t.path)
+	ui.classes("tip:path", if t.path == "" then "gone" else "tip-path")
+	local mine = if usage and usage.id == t.id then usage else nil
+	for name, value in { cpu = if mine then mine.cpu else "–", ram = if mine then mine.memory else "–" } do
+		ui.text("tip:" .. name .. ":v", value)
+		ui.attr("tip:" .. name, "aria-label", string.upper(name) .. " " .. value)
+	end
+end
+
+local function show_tip(ui, key: string)
+	tip_timer = nil
+	if over ~= key or not tabs[key] then
+		return
+	end
+	tip_open = true
+	ui.el("tip", "", "div")
+	ui.classes("tip", "tip")
+	ui.attr("tip", "role", "tooltip")
+	for _, part in { { "tip:top", "tip", "div", "tip-top" }, { "tip:name", "tip:top", "span", "tip-name" },
+		{ "tip:keys", "tip:top", "span", "tip-keys" }, { "tip:path", "tip", "div", "tip-path" },
+		{ "tip:use", "tip", "div", "tip-use" }, { "tip:cpu", "tip:use", "span", "tip-fig" }, { "tip:ram", "tip:use", "span", "tip-fig" },
+		{ "tip:cpu:i", "tip:cpu", "span", "tip-ico" }, { "tip:cpu:v", "tip:cpu", "span", "tip-v" },
+		{ "tip:ram:i", "tip:ram", "span", "tip-ico" }, { "tip:ram:v", "tip:ram", "span", "tip-v" } } do
+		ui.el(part[1], part[2], part[3])
+		ui.classes(part[1], part[4])
+	end
+	ui.icon("tip:cpu:i", "cpu")
+	ui.icon("tip:ram:i", "ram")
+	fill_tip(ui)
+	ui.layer("tip", "tooltip")
+	ui.anchor("tip", key, { side = "right", gap = 10 })
+end
+
+-- What decides which nodes exist; anything else only updates them in place. A folded
+-- session keeps its rows, so side.css can animate it.
+local function shape_of(model: Model): string
+	local parts = {}
+	for _, g in model.groups do
+		table.insert(parts, "g" .. g.id)
+		for _, t in g.tabs do
+			table.insert(parts, t.id)
+		end
+	end
+	return table.concat(parts, ",")
+end
+
+-- A working chat shows only its spinner; an unread mark waits until it stops.
+local function shows_unread(t: Tab): boolean
+	return t.unread and t.state ~= "working"
+end
+
+local function dot_classes(t: Tab): string
+	return (if shows_unread(t) then " unread" else "") .. (if t.state ~= "" then " " .. t.state else "")
+end
+
+local function fill(ui, model: Model)
+	groups, tabs, heads, usage = model.groups, {}, {}, model.usage
+	for _, g in model.groups do
+		heads["head:" .. g.id] = g
+		ui.text("name:" .. g.id, g.name)
+		ui.classes("group:" .. g.id, if g.collapsed then "group collapsed" else "group")
+		ui.classes("lock:" .. g.id, if g.locked then "lock on" else "lock")
+		-- A folded session still shows that something inside wants you.
+		local unread, waiting = false, false
+		for i, t in g.tabs do
+			unread = unread or shows_unread(t)
+			waiting = waiting or t.state == "waiting"
+			local key = "tab:" .. t.id
+			tabs[key] = { tab = t, group = g, index = i }
+			ui.classes(
+				key,
+				"row" .. dot_classes(t) .. (if t.active then " active" else "")
+					.. (if t.color ~= "" then " tint c-" .. t.color else "")
+			)
+			ui.text("label:" .. t.id, t.label)
+			ui.attr(key, "aria-label", t.label .. (if t.state == "working" then ", working" elseif t.unread then ", unread" else ""))
+		end
+		ui.classes(
+			"head:" .. g.id,
+			"head" .. (if g.collapsed and unread then " unread" else "")
+				.. (if g.collapsed and waiting then " waiting" else "")
+		)
+		ui.attr("head:" .. g.id, "aria-expanded", if g.collapsed then "false" else "true")
+	end
+end
+
+local function add(ui, key: string, parent: string, tag: string, class: string?)
+	ui.el(key, parent, tag)
+	if class then
+		ui.classes(key, class)
+	end
+end
+
+local function build(ui, model: Model)
+	hide_tip(ui)
+	if shape ~= "" then
+		ui.remove("root")
+	end
+	shape = shape_of(model)
+	if shape == "" then
+		return
+	end
+	add(ui, "root", "", "div", "chats")
+	for _, g in model.groups do
+		add(ui, "group:" .. g.id, "root", "div")
+		local head = "head:" .. g.id
+		add(ui, head, "group:" .. g.id, "button")
+		ui.bind(head, "click")
+		ui.bind(head, "contextmenu")
+		add(ui, "chev:" .. g.id, head, "span", "chev")
+		ui.icon("chev:" .. g.id, "chev-r")
+		add(ui, "name:" .. g.id, head, "span", "name")
+		add(ui, "lock:" .. g.id, head, "span")
+		ui.icon("lock:" .. g.id, "lock")
+		add(ui, "gdot:" .. g.id, head, "span", "dot")
+		add(ui, "new:" .. g.id, head, "span", "act new")
+		ui.icon("new:" .. g.id, "plus")
+		ui.attr("new:" .. g.id, "role", "button")
+		ui.attr("new:" .. g.id, "aria-label", "New tab in " .. g.name)
+		add(ui, "items:" .. g.id, "group:" .. g.id, "div", "items")
+		add(ui, "rows:" .. g.id, "items:" .. g.id, "div", "rows")
+		for _, t in g.tabs do
+			local key = "tab:" .. t.id
+			add(ui, key, "rows:" .. g.id, "button")
+			ui.bind(key, "click")
+			ui.bind(key, "contextmenu")
+			ui.bind(key, "pointerenter")
+			ui.bind(key, "pointerleave")
+			add(ui, "dot:" .. t.id, key, "span", "dot")
+			add(ui, "label:" .. t.id, key, "span", "label")
+			add(ui, "close:" .. t.id, key, "span", "act close")
+			ui.icon("close:" .. t.id, "x")
+			ui.attr("close:" .. t.id, "role", "button")
+			ui.attr("close:" .. t.id, "aria-label", "Close tab")
+		end
+	end
+end
+
+local function draw(ui, model: Model)
+	if shape_of(model) ~= shape then
+		build(ui, model)
+	end
+	fill(ui, model)
+	fill_tip(ui)
+end
+
+local menu_at = { x = 0, y = 0 }
+
+local function lock_row(g: Group)
+	return if g.locked then { id = "s:unlock", label = "Unlock session" } else { id = "s:lock", label = "Lock session" }
+end
+
+local function tab_menu(ui, key: string, row)
+	ui.menu(key, {
+		if row.tab.unread then { id = "read", label = "Mark as read" } else { id = "unread", label = "Mark as unread" },
+		"-",
+		{ id = "rename", label = "Rename tab…" },
+		{ id = "colors", label = "Color…" },
+		{ id = "move", label = "Move…" },
+		"-",
+		{ id = "s:new", label = "New tab" },
+		lock_row(row.group),
+		"-",
+		{ id = "ask-close", label = "Close tab", destructive = true, disabled = row.group.locked },
+	}, menu_at)
+end
+
+local function color_menu(ui, key: string, row)
+	local items: { any } = {}
+	for _, color in COLORS do
+		local name = string.upper(string.sub(color, 1, 1)) .. string.sub(color, 2)
+		table.insert(items, { id = "color=" .. color, label = if row.tab.color == color then name .. " ✓" else name })
+	end
+	table.insert(items, "-")
+	table.insert(items, { id = "color=none", label = "No color", disabled = row.tab.color == "" })
+	ui.menu(key, items, menu_at)
+end
+
+local function move_menu(ui, key: string, row)
+	local items: { any } = {
+		{ id = "up", label = "Move up", disabled = row.index == 1 },
+		{ id = "down", label = "Move down", disabled = row.index == #row.group.tabs },
+	}
+	local first = true
+	for _, g in groups do
+		if g.id ~= row.group.id then
+			if first then
+				table.insert(items, "-")
+				first = false
+			end
+			table.insert(items, { id = "send=" .. g.id, label = "To " .. g.name })
+		end
+	end
+	ui.menu(key, items, menu_at)
+end
+
+-- A menu opened while the one before it is still answering never answers itself.
+local function next_menu(ui, key: string, open)
+	ui.after(60, function(later)
+		if tabs[key] then
+			open(later, key, tabs[key])
+		end
+	end, key)
+end
+
+local function ask_close(ui, key: string, row)
+	if not row.tab.running or row.group.locked then -- a locked session refuses with a toast
+		ui.send(key, "close", row.tab.id)
+		return
+	end
+	ui.confirm(key, {
+		title = "Close “" .. row.tab.label .. "”?",
+		message = "Something is still running in it, and closing ends it.",
+		confirm = "Close tab",
+		destructive = true,
+		default = "cancel",
+	})
+end
+
+local function tab_event(ui, ev, row)
+	local id = row.tab.id
+	if ev.ev == "pointerenter" then
+		hide_tip(ui)
+		over = ev.key
+		tip_timer = ui.after(TIP_MS, function(later)
+			show_tip(later, ev.key)
+		end)
+		ui.send(ev.key, "hover", id)
+		return
+	elseif ev.ev == "pointerleave" then
+		if over == ev.key then
+			hide_tip(ui)
+			over = nil
+		end
+		ui.send(ev.key, "unhover", id)
+		return
+	end
+	if ev.ev == "click" or ev.ev == "contextmenu" then
+		hide_tip(ui)
+	end
+	if ev.ev == "click" then
+		if ev.target == "close:" .. id then
+			ask_close(ui, ev.key, row)
+		else
+			ui.send(ev.key, "open", id)
+		end
+	elseif ev.ev == "contextmenu" then
+		menu_at = { x = ev.clientX, y = ev.clientY }
+		tab_menu(ui, ev.key, row)
+	elseif ev.ev == "confirm" then
+		if ev.value == "confirm" then
+			ui.send(ev.key, "close", id)
+		end
+	elseif ev.ev == "menu" and ev.value ~= "" then
+		local choice, arg = string.match(ev.value, "^([^=]+)=?(.*)$")
+		if choice == "colors" then
+			next_menu(ui, ev.key, color_menu)
+		elseif choice == "move" then
+			next_menu(ui, ev.key, move_menu)
+		elseif choice == "ask-close" then
+			ask_close(ui, ev.key, row)
+		elseif string.sub(choice, 1, 2) == "s:" then
+			ui.send(ev.key, choice, row.group.id)
+		else
+			ui.send(ev.key, choice, id .. "\t" .. arg)
+		end
+	end
+end
+
+local function head_event(ui, ev, g: Group)
+	if ev.ev == "click" then
+		ui.send(ev.key, if ev.target == "new:" .. g.id then "s:new" else "s:fold", g.id)
+	elseif ev.ev == "contextmenu" then
+		ui.menu(ev.key, {
+			{ id = "s:new", label = "New tab" },
+			{ id = "s:rename", label = "Rename session…" },
+			lock_row(g),
+			"-",
+			{ id = "s:fold", label = if g.collapsed then "Expand" else "Collapse" },
+		}, { x = ev.clientX, y = ev.clientY })
+	elseif ev.ev == "menu" and ev.value ~= "" then
+		ui.send(ev.key, ev.value, g.id)
+	end
+end
+
+return {
+	mount = draw,
+	update = draw,
+	event = function(ui, ev)
+		if tabs[ev.key] then
+			tab_event(ui, ev, tabs[ev.key])
+		elseif heads[ev.key] then
+			head_event(ui, ev, heads[ev.key])
+		end
+	end,
+}
