@@ -6,7 +6,7 @@ A [Tern](https://stencil.so/tern) plugin that replaces Tern's list of tabs in th
 - Blue dot: something finished there that you haven't looked at, or you marked it unread. It shows once the chat stops working.
 - Orange dot: an agent is waiting on you
 - Pencil: you typed a message there and haven't sent it. It is hidden in the tab you are in, and while you hover (the card says "Unsent draft"). A sleeping chat keeps the pencil it had. Only Tern's own chats have it, not `claude` in a plain terminal.
-- Pull request icon: the PR this chat is about, in Linear's icons and colors (draft, open, closed, merged). A red dot on it means a check failed or changes were requested, a yellow one that checks are running, a green one that it is approved and can be merged. Click it to open the PR. See [Pull requests and tickets](#pull-requests-and-tickets).
+- Pull request icon: the PR this chat is about, in Linear's icons and colors (draft, open, closed, merged). A red dot on it means a check failed or changes were requested, a yellow one that checks are running, a green one that it is approved and can be merged. It opens up to its number under the pointer. Click it to open the PR. See [Pull requests and tickets](#pull-requests-and-tickets).
 - Linear logo: the chat's ticket. It opens up to the ticket's number under the pointer. Click it to open the ticket in Linear.
 - A tab's color goes on its name, blue dot and spinner
 - Click a row to go to its tab, or a session's name to fold it. A folded session keeps its dot if something inside is unread.
@@ -38,7 +38,7 @@ A chat is linked to a PR and a ticket by the first of these that fits, and keeps
 3. The branch it switched the main checkout to. Only the chat that was working at that moment gets it. If two were, neither does.
 4. A ticket in the chat's name.
 
-GitHub is asked about all linked PRs in one request, once a minute, when a link changes, and when you hover. It uses the [GitHub CLI](https://cli.github.com), so `gh auth login` has to be done once. Linear is never asked: the ticket is only a link. Its workspace and the ticket prefix are at the top of `links.luau`.
+GitHub is asked about all linked PRs in one request, once a minute, when a link changes, and when you hover. It uses the [GitHub CLI](https://cli.github.com), so `gh auth login` has to be done once. Linear is never asked: the ticket is only a link, and its title comes from the comment Linear's bot leaves on the PR, so a ticket without a PR shows just its number. Its workspace and the ticket prefix are at the top of `links.luau`.
 
 A tab with several chats shows the link of the one in front.
 

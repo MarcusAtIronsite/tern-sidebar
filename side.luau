@@ -3,7 +3,7 @@
 type Tab = {
 	id: string, label: string, color: string, state: string, path: string, keys: string,
 	running: boolean, unread: boolean, active: boolean, draft: boolean,
-	chat: boolean, ticket: string, pr: { number: number, title: string, state: string, badge: string, line: string }?,
+	chat: boolean, ticket: string, ticket_title: string, pr: { number: number, title: string, state: string, badge: string, line: string }?,
 }
 type Group = { id: string, name: string, locked: boolean, collapsed: boolean, tabs: { Tab } }
 type Model = { groups: { Group }, usage: { id: string, cpu: string, memory: string, path: string? }? }
@@ -86,14 +86,14 @@ local function fill_tip(ui)
 	ui.text("tip:path", path)
 	ui.classes("tip:path", if path == "" then "gone" else "tip-path")
 	ui.classes("tip:pr", if t.pr then "tip-pr s-" .. t.pr.state else "gone")
-	ui.classes("tip:line", if t.pr then "tip-line" else "gone")
+	ui.classes("tip:line", if t.pr and t.pr.line ~= "" then "tip-line" else "gone")
 	if t.pr then
 		draw_pr(ui, "tip:pr:i", t.pr.state)
 		ui.text("tip:pr:v", "#" .. t.pr.number .. " " .. t.pr.title)
 		ui.text("tip:line", t.pr.line)
 	end
-	ui.text("tip:ticket", t.ticket)
-	ui.classes("tip:ticket", if t.ticket == "" then "gone" else "tip-line")
+	ui.text("tip:ticket:v", t.ticket .. (if t.ticket_title ~= "" then " " .. t.ticket_title else ""))
+	ui.classes("tip:ticket", if t.ticket == "" then "gone" else "tip-pr")
 	ui.classes("tip:draft", if t.draft then "tip-draft" else "gone")
 	for name, value in { cpu = if mine then mine.cpu else "–", ram = if mine then mine.memory else "–" } do
 		ui.text("tip:" .. name .. ":v", value)
@@ -115,6 +115,7 @@ local function show_tip(ui, key: string)
 		{ "tip:keys", "tip:top", "span", "tip-keys" }, { "tip:path", "tip", "div", "tip-path" },
 		{ "tip:pr", "tip", "div", "gone" }, { "tip:pr:i", "tip:pr", "span", "tip-pr-i" }, { "tip:pr:v", "tip:pr", "span", "tip-pr-v" },
 		{ "tip:line", "tip", "div", "gone" }, { "tip:ticket", "tip", "div", "gone" },
+		{ "tip:ticket:i", "tip:ticket", "span", "tip-pr-i" }, { "tip:ticket:v", "tip:ticket", "span", "tip-pr-v" },
 		{ "tip:draft", "tip", "div", "gone" }, { "tip:draft:i", "tip:draft", "span", "tip-pen" }, { "tip:draft:v", "tip:draft", "span", "" },
 		{ "tip:use", "tip", "div", "tip-use" }, { "tip:cpu", "tip:use", "span", "tip-fig" }, { "tip:ram", "tip:use", "span", "tip-fig" },
 		{ "tip:cpu:i", "tip:cpu", "span", "tip-ico" }, { "tip:cpu:v", "tip:cpu", "span", "tip-v" },
@@ -122,6 +123,7 @@ local function show_tip(ui, key: string)
 		ui.el(part[1], part[2], part[3])
 		ui.classes(part[1], part[4])
 	end
+	ui.svg("tip:ticket:i", LINEAR)
 	ui.icon("tip:draft:i", "pen")
 	ui.text("tip:draft:v", "Unsent draft")
 	ui.icon("tip:cpu:i", "cpu")
@@ -189,7 +191,8 @@ local function fill(ui, model: Model)
 			set_classes(ui, "pr:" .. t.id, if t.pr then "pr on s-" .. t.pr.state .. " b-" .. t.pr.badge else "pr")
 			if t.pr then
 				draw_pr(ui, "pri:" .. t.id, t.pr.state)
-				ui.attr("pr:" .. t.id, "aria-label", "Open pull request " .. t.pr.number .. ", " .. t.pr.line)
+				ui.text("prn:" .. t.id, "#" .. t.pr.number)
+				ui.attr("pr:" .. t.id, "aria-label", "Open pull request " .. t.pr.number .. ", " .. t.pr.state .. (if t.pr.line ~= "" then ", " .. t.pr.line else ""))
 			end
 			set_classes(ui, "draft:" .. t.id, if t.draft then "draft on" else "draft")
 			ui.attr(key, "aria-label", t.label .. (if t.state == "working" then ", working" elseif t.unread then ", unread" else "")
@@ -268,6 +271,7 @@ local function build(ui, model: Model)
 			add(ui, "pr:" .. t.id, key, "span")
 			ui.attr("pr:" .. t.id, "role", "button")
 			add(ui, "pri:" .. t.id, "pr:" .. t.id, "span", "pr-i")
+			add(ui, "prn:" .. t.id, "pr:" .. t.id, "span", "pr-name")
 			add(ui, "prb:" .. t.id, "pr:" .. t.id, "span", "pr-b")
 			add(ui, "draft:" .. t.id, key, "span")
 			ui.icon("draft:" .. t.id, "pen")
@@ -455,7 +459,7 @@ local function tab_event(ui, ev, row)
 			ask_close(ui, ev.key, row)
 		elseif row.tab.ticket ~= "" and (ev.target == "tk:" .. id or ev.target == "tkh:" .. id or ev.target == "tkn:" .. id) then
 			ui.send(ev.key, "ticket", id)
-		elseif row.tab.pr and (ev.target == "pr:" .. id or ev.target == "pri:" .. id or ev.target == "prb:" .. id) then
+		elseif row.tab.pr and (ev.target == "pr:" .. id or ev.target == "pri:" .. id or ev.target == "prn:" .. id or ev.target == "prb:" .. id) then
 			ui.send(ev.key, "pr", id)
 		else
 			ui.send(ev.key, "open", id)

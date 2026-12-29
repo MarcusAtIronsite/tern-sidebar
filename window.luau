@@ -178,9 +178,9 @@ local function build(cx)
 		if group then
 			local t = info[tab.id] or { alert = false, state = "", running = false, draft = false }
 			local chat = chat_of(tab, panes)
-			local pr, ticket = nil, nil
+			local pr, ticket, ticket_title = nil, nil, nil
 			if chat then
-				pr, ticket = links.get(chat.pane)
+				pr, ticket, ticket_title = links.get(chat.pane)
 			end
 			table.insert(group.tabs, {
 				id = tostring(tab.id),
@@ -196,6 +196,7 @@ local function build(cx)
 				chat = chat ~= nil,
 				pr = if pr then { number = pr.number, title = pr.title, state = pr.state, badge = pr.badge, line = pr.line } else nil,
 				ticket = ticket or "",
+				ticket_title = ticket_title or "",
 			})
 		end
 	end

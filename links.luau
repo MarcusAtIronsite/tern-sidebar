@@ -19,6 +19,7 @@ local repos: { [string]: Repo } = {} -- by folder
 local last_branch: { [string]: string } = {} -- of each shared checkout
 local busy_at: { [string]: number } = {}
 local found: { [string]: any } = {} -- a request's key → its pull request, or false
+local titles: { [string]: string } = {} -- of tickets, as Linear's comments on pull requests give them
 local asked = "" -- the requests of the last answer
 local git_at, github_at = 0, 0
 local git_busy, github_busy = false, false
@@ -171,7 +172,7 @@ local function request(link: Link): (string?, string?)
 end
 
 local FIELDS = [[fragment P on PullRequest{number title url state isDraft isInMergeQueue reviewDecision headRefName headRefOid
-latestOpinionatedReviews(first:20){nodes{state}}
+latestOpinionatedReviews(first:20){nodes{state}} comments(first:20){nodes{body}}
 commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:1){
 checkRunCountsByState{state count} statusContextCountsByState{state count}}}}}}}]]
 
@@ -197,13 +198,27 @@ local function review_of(p): string?
 	return decision
 end
 
+local ENTITIES = { ["&lt;"] = "<", ["&gt;"] = ">", ["&quot;"] = '"', ["&#39;"] = "'", ["&amp;"] = "&" }
+
+-- Linear's bot comments on a pull request with a link to each of its tickets: "SW-1234 Title".
+local function read_titles(p)
+	for _, comment in if is_map(p.comments) then p.comments.nodes else {} do
+		if string.find(comment.body, "<!-- linear-linkback -->", 1, true) then
+			for ticket, title in string.gmatch(comment.body, '<a href="https://linear%.app/[^"]+">(%u+%-%d+) ([^<]+)</a>') do
+				titles[ticket] = string.gsub(title, "&#?%w+;", ENTITIES)
+			end
+		end
+	end
+end
+
 local function summary(p)
+	read_titles(p)
 	local state = if p.state == "MERGED" then "merged"
 		elseif p.state == "CLOSED" then "closed"
 		elseif p.isInMergeQueue == true then "merging"
 		elseif p.isDraft == true then "draft"
 		else "open"
-	local parts = { string.upper(string.sub(state, 1, 1)) .. string.sub(state, 2) }
+	local parts = {} -- the icon says the state
 	local badge = ""
 	if state ~= "merged" and state ~= "closed" then
 		local commit = is_map(p.commits) and p.commits.nodes[1]
@@ -345,14 +360,16 @@ function M.freshen()
 	end
 end
 
-function M.get(pane: number): (any, string?)
+-- The pull request, the ticket and the ticket's title, as far as they are known.
+function M.get(pane: number): (any, string?, string?)
 	local link = links[tostring(pane)]
 	if not link then
-		return nil, nil
+		return nil, nil, nil
 	end
 	local key = request(link)
 	local pr = key and found[key] or nil
-	return pr, link.ticket or (pr and pr.ticket) or nil
+	local ticket = link.ticket or (pr and pr.ticket) or nil
+	return pr, ticket, ticket and titles[ticket]
 end
 
 function M.ticket_url(ticket: string): string
