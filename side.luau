@@ -35,6 +35,7 @@ local PR_ICONS = {
 }
 -- Linear's logo, from simple-icons.
 local LINEAR = '<svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor"><path d="M2.886 4.18A11.982 11.982 0 0 1 11.99 0C18.624 0 24 5.376 24 12.009c0 3.64-1.62 6.903-4.18 9.105L2.887 4.18ZM1.817 5.626l16.556 16.556c-.524.33-1.075.62-1.65.866L.951 7.277c.247-.575.537-1.126.866-1.65ZM.322 9.163l14.515 14.515c-.71.172-1.443.282-2.195.322L0 11.358a12 12 0 0 1 .322-2.195Zm-.17 4.862 9.823 9.824a12.02 12.02 0 0 1-9.824-9.824Z"/></svg>'
+local GITHUB = '<svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>'
 
 local drawn: { [string]: string } = {} -- the icon each node has
 
@@ -193,6 +194,7 @@ local function fill(ui, model: Model)
 			set_classes(ui, "tk:" .. t.id, if t.ticket ~= "" then "tk on" else "tk")
 			ui.text("tkn:" .. t.id, "#" .. (string.match(t.ticket, "%d+$") or ""))
 			ui.attr("tk:" .. t.id, "aria-label", "Open ticket " .. t.ticket)
+			set_classes(ui, "df:" .. t.id, if t.pr then "df on" else "df")
 			set_classes(ui, "pr:" .. t.id, if t.pr then "pr on s-" .. t.pr.state .. " b-" .. t.pr.badge else "pr")
 			if t.pr then
 				draw_pr(ui, "pri:" .. t.id, t.pr.state)
@@ -268,6 +270,13 @@ local function build(ui, model: Model)
 			ui.attr(key, "data-drop-accept", "tern-pane:")
 			add(ui, "dot:" .. t.id, key, "span", "dot")
 			add(ui, "label:" .. t.id, key, "span", "label")
+			add(ui, "df:" .. t.id, key, "span")
+			ui.attr("df:" .. t.id, "role", "button")
+			ui.attr("df:" .. t.id, "aria-label", "Open the diff in Linear")
+			add(ui, "dfi:" .. t.id, "df:" .. t.id, "span", "df-icon")
+			ui.icon("dfi:" .. t.id, "diff")
+			add(ui, "dfn:" .. t.id, "df:" .. t.id, "span", "df-name")
+			ui.text("dfn:" .. t.id, "Diff")
 			add(ui, "tk:" .. t.id, key, "span")
 			ui.attr("tk:" .. t.id, "role", "button")
 			add(ui, "tkh:" .. t.id, "tk:" .. t.id, "span", "tk-logo")
@@ -302,8 +311,16 @@ local function lock_row(g: Group)
 	return if g.locked then { id = "s:unlock", label = "Unlock session" } else { id = "s:lock", label = "Lock session" }
 end
 
-local function open_items(what: string)
-	return { { id = what .. "=tern", label = "Open in Tern" }, { id = what .. "=browser", label = "Open in browser" } }
+local function open_items(kind: string, what: string): { any }
+	return {
+		{ id = kind .. "=tern", label = "Open " .. what .. " in Tern" },
+		{ id = kind .. "=browser", label = "Open " .. what .. " in browser" },
+	}
+end
+
+local function add_diff(items: { any })
+	table.insert(items, "-")
+	table.move(open_items("diff", "diff"), 1, 2, #items + 1, items)
 end
 
 local function color_items(current: string)
@@ -342,11 +359,20 @@ local function menu_items(row): { any }
 		if t.unread then { id = "read", label = "Mark as read" } else { id = "unread", label = "Mark as unread" },
 		"-",
 	}
+	local has_ticket = t.ticket ~= ""
 	if t.pr then
-		table.insert(items, { label = "Open PR #" .. t.pr.number, items = open_items("pr") })
+		local open = open_items("pr", "PR")
+		if not has_ticket then
+			add_diff(open) -- no ticket menu to hold it
+		end
+		table.insert(items, { label = "PR #" .. t.pr.number, logo = GITHUB, items = open })
 	end
-	if t.ticket ~= "" then
-		table.insert(items, { label = "Open " .. t.ticket, items = open_items("ticket") })
+	if has_ticket then
+		local open = open_items("ticket", "ticket")
+		if t.pr then
+			add_diff(open)
+		end
+		table.insert(items, { label = t.ticket, logo = LINEAR, items = open })
 	end
 	if t.chat then
 		table.insert(items, { id = "link", label = "Link PR or ticket…" })
@@ -383,6 +409,10 @@ local function add_items(ui, parent: string, prefix: string, items: { any })
 			end
 			if item.color then
 				add(ui, key .. ":dot", key, "span", "swatch c-" .. item.color)
+			end
+			if item.logo then
+				add(ui, key .. ":logo", key, "span", "menu-logo")
+				ui.svg(key .. ":logo", item.logo)
 			end
 			add(ui, key .. ":name", key, "span", "menu-name")
 			ui.text(key .. ":name", item.label)
@@ -594,6 +624,8 @@ local function tab_event(ui, ev, row)
 	elseif ev.ev == "click" then
 		if ev.target == "close:" .. id then
 			ask_close(ui, ev.key, row)
+		elseif row.tab.pr and (ev.target == "df:" .. id or ev.target == "dfi:" .. id or ev.target == "dfn:" .. id) then
+			ui.send(ev.key, "diff", id .. "\ttern")
 		elseif row.tab.ticket ~= "" and (ev.target == "tk:" .. id or ev.target == "tkh:" .. id or ev.target == "tkn:" .. id) then
 			ui.send(ev.key, "ticket", id)
 		elseif row.tab.pr and (ev.target == "pr:" .. id or ev.target == "pri:" .. id or ev.target == "prn:" .. id or ev.target == "prb:" .. id) then

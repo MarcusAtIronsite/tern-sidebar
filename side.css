@@ -234,8 +234,10 @@
 	width: 10px;
 	height: 10px;
 }
-/* The ticket: Linear's logo, which opens up to its number under the pointer, over the end of the name. */
-.tk {
+/* The ticket: Linear's logo, which opens up to its number under the pointer, over the end of the name.
+   The diff button works the same, but only shows while the pointer is on the row. */
+.tk,
+.df {
 	display: none;
 	flex: none;
 	align-items: center;
@@ -251,13 +253,17 @@
 		background-color 0.15s var(--ease),
 		color 0.15s var(--ease);
 }
-.tk.on {
+.tk.on,
+.row:hover .df.on {
 	display: flex;
 }
-.tk:hover {
+.tk:hover,
+.df:hover {
 	background: var(--fill-3);
 	color: var(--t1);
 }
+.df-icon,
+.df-icon .ico,
 .tk-logo,
 .tk-logo svg {
 	display: block;
@@ -267,6 +273,7 @@
 	pointer-events: none;
 }
 .tk-name,
+.df-name,
 .pr-name {
 	flex: none;
 	max-width: 0;
@@ -279,10 +286,12 @@
 		opacity 0.15s var(--ease);
 }
 .tk:hover,
+.df:hover,
 .pr:hover {
 	padding: 0 6px;
 }
 .tk:hover .tk-name,
+.df:hover .df-name,
 .pr:hover .pr-name {
 	max-width: 60px;
 	margin-left: 5px;
@@ -540,6 +549,14 @@
 }
 .menu-item.off {
 	opacity: 0.4;
+}
+.menu-logo,
+.menu-logo svg {
+	display: block;
+	flex: none;
+	width: 13px;
+	height: 13px;
+	pointer-events: none;
 }
 .swatch {
 	flex: none;

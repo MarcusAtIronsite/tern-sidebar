@@ -454,6 +454,31 @@ local function open_pr(cx, tab, where)
 	cx:open(pr.url) -- Tern's own GitHub view, which signs in with gh
 end
 
+-- The browser split each page was opened in. Linear changes a page's address once it loads,
+-- so the address can't tell.
+local opened: { [string]: number } = {}
+
+local function open_beside(cx, tab, chat: number, url: string)
+	for _, p in panes_of(cx, tab.id) do
+		if p.pane == opened[url] then
+			cx.layout:focus(p.pane)
+			return
+		end
+	end
+	cx.layout:focus(chat)
+	cx.browser:call({ op = "open", owner = chat, url = url, how = "beside" }):next(function(result, err, later)
+		local block = result and result.ok and result.ok.block
+		if block then
+			opened[url] = block
+		end
+		if later and block then
+			later.browser:call({ op = "release", block = block }) -- yours from here, not the plugin's
+		elseif later then
+			later:toast("error", "Couldn't open the page", result and result.error and result.error.message or err)
+		end
+	end)
+end
+
 local function open_ticket(cx, tab, where)
 	local chat = chat_of(tab, cx.session:panes())
 	if not chat then
@@ -462,28 +487,26 @@ local function open_ticket(cx, tab, where)
 	local _, ticket = links.get(chat.pane)
 	if not ticket then
 		return
+	elseif where == "tern" then
+		open_beside(cx, tab, chat.pane, links.ticket_url(ticket))
+	else
+		open_url(links.ticket_url(ticket))
 	end
-	local url = links.ticket_url(ticket)
-	if where ~= "tern" then
-		open_url(url)
+end
+
+-- The pull request's diff in Linear, which has an address made from GitHub's.
+local function open_diff(cx, tab, where)
+	local chat = chat_of(tab, cx.session:panes())
+	local pr = chat and links.get(chat.pane)
+	if not chat or not pr then
 		return
 	end
-	for _, p in panes_of(cx, tab.id) do
-		-- Linear adds the title to a ticket's address
-		if p.kind == "browser" and p.url and (p.url == url or string.sub(p.url, 1, #url + 1) == url .. "/") then
-			cx.layout:focus(p.pane)
-			return
-		end
+	local url = string.gsub(pr.url, "^https://github%.com/", "https://linear.review/")
+	if where == "tern" then
+		open_beside(cx, tab, chat.pane, url)
+	else
+		open_url(url)
 	end
-	cx.layout:focus(chat.pane)
-	cx.browser:call({ op = "open", owner = chat.pane, url = url, how = "beside" }):next(function(result, err, later)
-		local block = result and result.ok and result.ok.block
-		if later and block then
-			later.browser:call({ op = "release", block = block }) -- yours from here, not the plugin's
-		elseif later then
-			later:toast("error", "Couldn't open the ticket", result and result.error and result.error.message or err)
-		end
-	end)
 end
 
 local function link_tab(cx, tab)
@@ -606,6 +629,7 @@ local on_tab = {
 	rename = rename_tab,
 	pr = open_pr,
 	ticket = open_ticket,
+	diff = open_diff,
 	link = link_tab,
 	close = close_tab,
 	hover = hover,
