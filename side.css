@@ -234,6 +234,25 @@
 	width: 10px;
 	height: 10px;
 }
+/* A pencil for an unsent message, in the ×'s place until the pointer is on the row. */
+.draft {
+	display: none;
+	flex: none;
+	margin-right: -22px; /* the × is 16px wide and 8px along: this centers one on the other */
+	color: var(--t3);
+	pointer-events: none;
+}
+.draft.on {
+	display: block;
+}
+.draft,
+.draft .ico {
+	width: 12px;
+	height: 12px;
+}
+.row:hover .draft {
+	opacity: 0;
+}
 .group:hover .new,
 .row:hover .close,
 .row.active .close {
@@ -280,6 +299,20 @@
 .tip-path {
 	color: var(--t3);
 	font-size: 12px;
+}
+.tip-draft {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	color: var(--t2);
+	font-size: 12px;
+}
+.tip-pen,
+.tip-pen .ico {
+	display: block;
+	flex: none;
+	width: 12px;
+	height: 12px;
 }
 /* The same measurements as the CPU and memory line in Tern's own card. */
 .tip-use {

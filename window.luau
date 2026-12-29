@@ -11,6 +11,9 @@ local collapsed: { [string]: boolean } = tern.kv.get("collapsed") or {}
 -- Where new tabs start, by session id. Tern itself starts one in the focused tab's folder,
 -- which is a worktree once a chat has moved into it.
 local folders: { [string]: string } = tern.kv.get("folders") or {}
+-- Chats with an unsent message, by pane id. Kept because a sleeping chat can't be read:
+-- it holds on to what it showed last. Only whether there is one, never its text.
+local drafts: { [string]: boolean } = tern.kv.get("drafts") or {}
 local last_tab: number? = nil
 local last_model = ""
 
@@ -45,17 +48,76 @@ local function short_path(path: string): string
 	return if HOME ~= "" and string.sub(path, 1, #HOME) == HOME then "~" .. string.sub(path, #HOME + 1) else path
 end
 
+-- Whether anything is in a chat's message box, text or attachments; nil when it can't be read.
+local function has_draft(cx, pane: number): boolean?
+	local ok, surface = pcall(function()
+		return cx.session:surface(pane, { root = "dock.composer.editor" })
+	end)
+	if not ok or type(surface) ~= "table" then
+		return nil
+	end
+	local found, read = false, false
+	local function walk(node)
+		local props = node.p or {}
+		if node.k == "editor" then
+			read = true
+			found = found or string.find(props.text or "", "%S") ~= nil
+		elseif props.composerPart == "attachments" then
+			found = found or #(node.c or {}) > 0
+		end
+		for _, child in node.c or {} do
+			walk(child)
+		end
+	end
+	for _, region in { "main", "dock", "layer" } do
+		if surface[region] then
+			walk(surface[region])
+		end
+	end
+	return if read then found else nil
+end
+
+local function read_drafts(cx, panes)
+	if #panes == 0 then
+		return -- still starting
+	end
+	local now, changed = {}, false
+	for _, p in panes do
+		if p.kind == "agent" then
+			local key = tostring(p.pane)
+			local draft = has_draft(cx, p.pane)
+			if draft == nil then
+				draft = drafts[key] == true
+			end
+			if draft then
+				now[key] = true
+				changed = changed or not drafts[key]
+			end
+		end
+	end
+	for key in drafts do
+		changed = changed or not now[key]
+	end
+	if changed then
+		drafts = now
+		tern.kv.set("drafts", drafts)
+	end
+end
+
 local function build(cx)
 	local agent: { [number]: string } = {}
 	for _, a in cx.agents:list() do
 		agent[a.pane] = a.state
 	end
 
-	local info: { [number]: { alert: boolean, state: string, running: boolean } } = {}
-	for _, p in cx.session:panes() do
+	local panes = cx.session:panes()
+	read_drafts(cx, panes)
+	local info: { [number]: { alert: boolean, state: string, running: boolean, draft: boolean } } = {}
+	for _, p in panes do
 		if p.tab then
-			local t = info[p.tab] or { alert = false, state = "", running = false }
+			local t = info[p.tab] or { alert = false, state = "", running = false, draft = false }
 			info[p.tab] = t
+			t.draft = t.draft or drafts[tostring(p.pane)] == true
 			t.alert = t.alert or p.alert == true
 			-- Like Tern, closing asks unless it is an idle shell or an idle chat.
 			local program = p.at_prompt == false and p.exited == nil
@@ -85,7 +147,7 @@ local function build(cx)
 	for _, tab in tabs do
 		local group = by_id[tab.session]
 		if group then
-			local t = info[tab.id] or { alert = false, state = "", running = false }
+			local t = info[tab.id] or { alert = false, state = "", running = false, draft = false }
 			table.insert(group.tabs, {
 				id = tostring(tab.id),
 				label = label_of(tab),
@@ -96,6 +158,7 @@ local function build(cx)
 				running = t.running or t.state ~= "", -- closing asks first
 				unread = t.alert or marked[tostring(tab.id)] == true,
 				active = tab.pane == focused,
+				draft = t.draft and tab.pane ~= focused, -- not while you are typing it
 			})
 		end
 	end

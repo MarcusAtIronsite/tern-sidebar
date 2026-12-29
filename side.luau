@@ -2,7 +2,7 @@
 
 type Tab = {
 	id: string, label: string, color: string, state: string, path: string, keys: string,
-	running: boolean, unread: boolean, active: boolean,
+	running: boolean, unread: boolean, active: boolean, draft: boolean,
 }
 type Group = { id: string, name: string, locked: boolean, collapsed: boolean, tabs: { Tab } }
 type Model = { groups: { Group }, usage: { id: string, cpu: string, memory: string, path: string? }? }
@@ -55,6 +55,7 @@ local function fill_tip(ui)
 	local path = if mine and mine.path then mine.path else t.path
 	ui.text("tip:path", path)
 	ui.classes("tip:path", if path == "" then "gone" else "tip-path")
+	ui.classes("tip:draft", if t.draft then "tip-draft" else "gone")
 	for name, value in { cpu = if mine then mine.cpu else "–", ram = if mine then mine.memory else "–" } do
 		ui.text("tip:" .. name .. ":v", value)
 		ui.attr("tip:" .. name, "aria-label", string.upper(name) .. " " .. value)
@@ -72,12 +73,15 @@ local function show_tip(ui, key: string)
 	ui.attr("tip", "role", "tooltip")
 	for _, part in { { "tip:top", "tip", "div", "tip-top" }, { "tip:name", "tip:top", "span", "tip-name" },
 		{ "tip:keys", "tip:top", "span", "tip-keys" }, { "tip:path", "tip", "div", "tip-path" },
+		{ "tip:draft", "tip", "div", "gone" }, { "tip:draft:i", "tip:draft", "span", "tip-pen" }, { "tip:draft:v", "tip:draft", "span", "" },
 		{ "tip:use", "tip", "div", "tip-use" }, { "tip:cpu", "tip:use", "span", "tip-fig" }, { "tip:ram", "tip:use", "span", "tip-fig" },
 		{ "tip:cpu:i", "tip:cpu", "span", "tip-ico" }, { "tip:cpu:v", "tip:cpu", "span", "tip-v" },
 		{ "tip:ram:i", "tip:ram", "span", "tip-ico" }, { "tip:ram:v", "tip:ram", "span", "tip-v" } } do
 		ui.el(part[1], part[2], part[3])
 		ui.classes(part[1], part[4])
 	end
+	ui.icon("tip:draft:i", "pen")
+	ui.text("tip:draft:v", "Unsent draft")
 	ui.icon("tip:cpu:i", "cpu")
 	ui.icon("tip:ram:i", "ram")
 	fill_tip(ui)
@@ -137,7 +141,9 @@ local function fill(ui, model: Model)
 					.. (if t.color ~= "" then " tint c-" .. t.color else "")
 			)
 			ui.text("label:" .. t.id, t.label)
-			ui.attr(key, "aria-label", t.label .. (if t.state == "working" then ", working" elseif t.unread then ", unread" else ""))
+			set_classes(ui, "draft:" .. t.id, if t.draft then "draft on" else "draft")
+			ui.attr(key, "aria-label", t.label .. (if t.state == "working" then ", working" elseif t.unread then ", unread" else "")
+				.. (if t.draft then ", unsent draft" else ""))
 		end
 		set_classes(
 			ui,
@@ -203,6 +209,8 @@ local function build(ui, model: Model)
 			ui.attr(key, "data-drop-accept", "tern-pane:")
 			add(ui, "dot:" .. t.id, key, "span", "dot")
 			add(ui, "label:" .. t.id, key, "span", "label")
+			add(ui, "draft:" .. t.id, key, "span")
+			ui.icon("draft:" .. t.id, "pen")
 			add(ui, "close:" .. t.id, key, "span", "act close")
 			ui.icon("close:" .. t.id, "x")
 			ui.attr("close:" .. t.id, "role", "button")
