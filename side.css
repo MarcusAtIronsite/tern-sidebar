@@ -183,6 +183,22 @@
 		transform: translateY(-2.5px);
 	}
 }
+/* Asleep: a moon where the dot goes, unless there is something to read. */
+.dot .moon {
+	display: none;
+}
+.row.asleep:not(.unread) .dot .moon {
+	display: block;
+	width: 11px;
+	height: 11px;
+	margin: -1.5px;
+	color: var(--t3);
+}
+.dot .moon .ico {
+	display: block;
+	width: 11px;
+	height: 11px;
+}
 .row.unread .dot,
 .head.unread .dot {
 	background: #3b82f6;

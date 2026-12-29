@@ -2,7 +2,7 @@
 
 type Tab = {
 	id: string, label: string, color: string, state: string, path: string, keys: string,
-	running: boolean, unread: boolean, active: boolean, draft: boolean,
+	running: boolean, unread: boolean, active: boolean, draft: boolean, asleep: boolean,
 	chat: boolean, ticket: string, ticket_title: string, pr: { number: number, title: string, state: string, badge: string, line: string }?,
 }
 type Group = { id: string, name: string, locked: boolean, collapsed: boolean, tabs: { Tab } }
@@ -101,6 +101,7 @@ local function fill_tip(ui)
 	ui.text("tip:ticket:v", t.ticket .. (if t.ticket_title ~= "" then " " .. t.ticket_title else ""))
 	ui.classes("tip:ticket", if t.ticket == "" then "gone" else "tip-pr")
 	ui.classes("tip:draft", if t.draft then "tip-draft" else "gone")
+	ui.classes("tip:sleep", if t.asleep then "tip-draft" else "gone")
 	for name, value in { cpu = if mine then mine.cpu else "–", ram = if mine then mine.memory else "–" } do
 		ui.text("tip:" .. name .. ":v", value)
 		ui.attr("tip:" .. name, "aria-label", string.upper(name) .. " " .. value)
@@ -123,6 +124,7 @@ local function show_tip(ui, key: string)
 		{ "tip:line", "tip", "div", "gone" }, { "tip:ticket", "tip", "div", "gone" },
 		{ "tip:ticket:i", "tip:ticket", "span", "tip-pr-i" }, { "tip:ticket:v", "tip:ticket", "span", "tip-pr-v" },
 		{ "tip:draft", "tip", "div", "gone" }, { "tip:draft:i", "tip:draft", "span", "tip-pen" }, { "tip:draft:v", "tip:draft", "span", "" },
+		{ "tip:sleep", "tip", "div", "gone" }, { "tip:sleep:i", "tip:sleep", "span", "tip-pen" }, { "tip:sleep:v", "tip:sleep", "span", "" },
 		{ "tip:use", "tip", "div", "tip-use" }, { "tip:cpu", "tip:use", "span", "tip-fig" }, { "tip:ram", "tip:use", "span", "tip-fig" },
 		{ "tip:cpu:i", "tip:cpu", "span", "tip-ico" }, { "tip:cpu:v", "tip:cpu", "span", "tip-v" },
 		{ "tip:ram:i", "tip:ram", "span", "tip-ico" }, { "tip:ram:v", "tip:ram", "span", "tip-v" } } do
@@ -132,6 +134,8 @@ local function show_tip(ui, key: string)
 	ui.svg("tip:ticket:i", LINEAR)
 	ui.icon("tip:draft:i", "pen")
 	ui.text("tip:draft:v", "Unsent draft")
+	ui.icon("tip:sleep:i", "moon")
+	ui.text("tip:sleep:v", "Asleep, wakes when you type")
 	ui.icon("tip:cpu:i", "cpu")
 	ui.icon("tip:ram:i", "ram")
 	fill_tip(ui)
@@ -159,6 +163,7 @@ end
 
 local function dot_classes(t: Tab): string
 	return (if shows_unread(t) then " unread" else "") .. (if t.state ~= "" then " " .. t.state else "")
+		.. (if t.asleep then " asleep" else "")
 end
 
 -- Only sends classes that changed: Tern adds its own to a row while it is dragged.
@@ -203,7 +208,7 @@ local function fill(ui, model: Model)
 			end
 			set_classes(ui, "draft:" .. t.id, if t.draft then "draft on" else "draft")
 			ui.attr(key, "aria-label", t.label .. (if t.state == "working" then ", working" elseif t.unread then ", unread" else "")
-				.. (if t.draft then ", unsent draft" else ""))
+				.. (if t.asleep then ", asleep" else "") .. (if t.draft then ", unsent draft" else ""))
 		end
 		set_classes(
 			ui,
@@ -272,6 +277,8 @@ local function build(ui, model: Model)
 			for i = 1, 3 do -- seen while it works
 				add(ui, "dot" .. i .. ":" .. t.id, "dot:" .. t.id, "i")
 			end
+			add(ui, "moon:" .. t.id, "dot:" .. t.id, "span", "moon")
+			ui.icon("moon:" .. t.id, "moon")
 			add(ui, "label:" .. t.id, key, "span", "label")
 			add(ui, "df:" .. t.id, key, "span")
 			ui.attr("df:" .. t.id, "role", "button")
@@ -379,6 +386,7 @@ local function menu_items(row): { any }
 	end
 	if t.chat then
 		table.insert(items, { id = "link", label = "Link PR or ticket…" })
+		table.insert(items, { id = "copy-link", label = "Copy link to chat" })
 		table.insert(items, "-")
 	end
 	for _, item in {

@@ -124,8 +124,11 @@ end
 
 local function build(cx)
 	local agent: { [number]: string } = {}
+	local asleep: { [number]: boolean } = {}
 	for _, a in cx.agents:list() do
 		agent[a.pane] = a.state
+		-- Tern stops a sleeping chat's program. One on another computer never has a pid here.
+		asleep[a.pane] = a.pid == nil and a.state == "idle" and (a.host or 0) == 0
 	end
 
 	local panes = cx.session:panes()
@@ -194,6 +197,7 @@ local function build(cx)
 				active = tab.pane == focused,
 				draft = t.draft and tab.pane ~= focused, -- not while you are typing it
 				chat = chat ~= nil,
+				asleep = chat ~= nil and asleep[chat.pane] == true,
 				pr = if pr then { number = pr.number, title = pr.title, state = pr.state, badge = pr.badge, line = pr.line } else nil,
 				ticket = ticket or "",
 				ticket_title = ticket_title or "",
@@ -509,6 +513,15 @@ local function open_diff(cx, tab, where)
 	end
 end
 
+-- The link Tern's own "Copy link to chat" makes; that only works on the chat in front.
+local function copy_link(cx, tab)
+	local chat = chat_of(tab, cx.session:panes())
+	if chat then
+		cx:copy(string.format("tern://omp?v=1&pane=%d", chat.pane))
+		cx:toast("success", "Copied link to chat")
+	end
+end
+
 local function link_tab(cx, tab)
 	local chat = chat_of(tab, cx.session:panes())
 	if not chat then
@@ -631,6 +644,7 @@ local on_tab = {
 	ticket = open_ticket,
 	diff = open_diff,
 	link = link_tab,
+	["copy-link"] = copy_link,
 	close = close_tab,
 	hover = hover,
 	unhover = unhover,

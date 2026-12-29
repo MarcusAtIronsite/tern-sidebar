@@ -3,6 +3,7 @@
 A [Tern](https://stencil.so/tern) plugin that replaces Tern's list of tabs in the sidebar with its own, grouped by session.
 
 - Three moving dots, and a light passing over the name: working
+- Moon: the chat is asleep. Tern stops chats you haven't used for a while to save memory, and they wake when you type. A blue dot goes first; the card then still says "Asleep".
 - Blue dot: something finished there that you haven't looked at, or you marked it unread. It shows once the chat stops working.
 - Orange dot: an agent is waiting on you
 - Pencil: you typed a message there and haven't sent it. It is hidden in the tab you are in, and while you hover (the card says "Unsent draft"). A sleeping chat keeps the pencil it had. Only Tern's own chats have it, not `claude` in a plain terminal.
@@ -15,7 +16,7 @@ A [Tern](https://stencil.so/tern) plugin that replaces Tern's list of tabs in th
 - Drag a split onto a tab to join it, or onto a session's name to give it its own tab there.
 - Middle-click a tab to close it.
 - Hover a session for **+** (new tab), or a tab for **×** (close) and a card with its full name, folder, shortcut, CPU and RAM. For a running Claude chat, that is the folder Claude is really in, even if Tern has it wrong.
-- Right-click a tab: mark unread, rename, color (picked by dot), move, new tab, lock session, close.
+- Right-click a tab: mark unread, copy a link to the chat (as Tern's own: opening it brings the chat forward while it is still open), rename, color (picked by dot), move, new tab, lock session, close.
 - Right-click a session: new tab, rename, set folder, lock, collapse. With a folder set, new tabs in that session (⌘T or **+**) always start there. Without one they start in the current tab's folder, as in Tern.
 
 Closing asks first when a program is running (not for an idle shell or chat), and a locked session's tabs can't be closed from here.
