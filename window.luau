@@ -17,7 +17,7 @@ local TERN = tern.getenv("TERN_EXE") or "/Applications/Tern.app/Contents/MacOS/t
 local HOME = tern.getenv("HOME") or ""
 local hovered: number? = nil
 local hover_run = 0 -- goes up with every hover, so an older one's callbacks stop
-local usage: { id: string, cpu: string, memory: string }? = nil
+local usage: { id: string, cpu: string, memory: string, path: string? }? = nil
 local pids: { [number]: number | false } = {} -- a pane's program; false when it has none
 
 local function set_marked(tab: number, on: boolean)
@@ -38,6 +38,10 @@ local function label_of(tab): string
 	return if label == "" then tab.program else label
 end
 
+local function short_path(path: string): string
+	return if HOME ~= "" and string.sub(path, 1, #HOME) == HOME then "~" .. string.sub(path, #HOME + 1) else path
+end
+
 local function build(cx)
 	local agent: { [number]: string } = {}
 	for _, a in cx.agents:list() do
@@ -50,7 +54,9 @@ local function build(cx)
 			local t = info[p.tab] or { alert = false, state = "", running = false }
 			info[p.tab] = t
 			t.alert = t.alert or p.alert == true
-			t.running = t.running or p.running ~= nil
+			-- Like Tern, closing asks unless it is an idle shell or an idle chat.
+			local program = p.at_prompt == false and p.exited == nil
+			t.running = t.running or p.running ~= nil or program
 			local state = agent[p.pane]
 			if state == "waiting_input" then
 				t.state = "waiting"
@@ -82,9 +88,7 @@ local function build(cx)
 				label = label_of(tab),
 				color = tab.color or "",
 				state = t.state,
-				path = if HOME ~= "" and string.sub(tab.cwd or "", 1, #HOME) == HOME
-					then "~" .. string.sub(tab.cwd or "", #HOME + 1)
-					else tab.cwd or "",
+				path = short_path(tab.cwd or ""),
 				keys = if group.current and tab.position <= 9 then "⌘" .. tab.position else "",
 				running = t.running or t.state ~= "", -- closing asks first
 				unread = t.alert or marked[tostring(tab.id)] == true,
@@ -180,9 +184,13 @@ local function measure(cx, tab: number, run: number)
 			end
 		end
 		local cpu, memory, seen, stack = 0, 0, {}, {}
+		-- Claude's own folder: it can move, into a worktree say, without Tern noticing.
+		local shown = find(later.session:tabs(), tab)
+		local in_shown, path = {}, nil
 		for _, root in roots do
 			if by_pid[root.pid] then
 				table.insert(stack, root.pid)
+				in_shown[root.pid] = shown ~= nil and shown.pane == root.pane
 			else
 				pids[root.pane] = nil -- restarted: look it up again next time
 			end
@@ -194,12 +202,16 @@ local function measure(cx, tab: number, run: number)
 				seen[pid] = true
 				cpu += p.cpu
 				memory += p.memory
+				if in_shown[pid] and not path and p.name == "claude" and p.cwd then
+					path = short_path(p.cwd)
+				end
 				for _, child in children[pid] or {} do
+					in_shown[child] = in_shown[pid]
 					table.insert(stack, child)
 				end
 			end
 		end
-		usage = { id = tostring(tab), cpu = string.format("%.1f%%", cpu), memory = megabytes(memory) }
+		usage = { id = tostring(tab), cpu = string.format("%.1f%%", cpu), memory = megabytes(memory), path = path }
 		refresh(later)
 	end)
 end
@@ -278,15 +290,16 @@ local function close_tab(cx, tab)
 	end
 end
 
-local function move_to_session(cx, tab, session)
+-- Returns the tab's new id: Tern makes a new tab in the other session.
+local function move_to_session(cx, tab, session): number?
 	local panes = panes_of(cx, tab.id)
 	if #panes == 0 then
-		return
+		return nil
 	end
 	local new, why = cx.layout:move_to_new_tab(panes[1].pane, session.id, { focus = false })
 	if not new then
 		cx:toast("error", "Couldn't move the tab", why)
-		return
+		return nil
 	end
 	for i = 2, #panes do
 		cx.layout:move_to_tab(panes[i].pane, new, { focus = false })
@@ -296,6 +309,40 @@ local function move_to_session(cx, tab, session)
 	if marked[tostring(tab.id)] then
 		set_marked(tab.id, false)
 		set_marked(new, true)
+	end
+	return new
+end
+
+-- Puts a tab in a session, before the tab with id `before`, or "first" or "last".
+local function place(cx, tab, session_id: number, before: string)
+	local session = find(cx.sessions:list(), session_id)
+	if not session then
+		return
+	end
+	local others = {}
+	for _, t in cx.session:tabs() do
+		if t.session == session_id and t.id ~= tab.id then
+			table.insert(others, t)
+		end
+	end
+	table.sort(others, function(a, b)
+		return a.position < b.position
+	end)
+	local at = if before == "first" then 1 else #others + 1
+	for i, t in others do
+		if tostring(t.id) == before then
+			at = i
+		end
+	end
+	if tab.session == session_id then
+		if at ~= tab.position then
+			cx.layout:order_tab(tab.id, at)
+		end
+		return
+	end
+	local new = move_to_session(cx, tab, session)
+	if new and at <= #others then
+		cx.layout:order_tab(new, at)
 	end
 end
 
@@ -327,6 +374,44 @@ local on_tab = {
 			move_to_session(cx, tab, session)
 		end
 	end,
+	place = function(cx, tab, arg)
+		local session_id, before = string.match(arg, "^(%d+) (%w+)$")
+		if session_id then
+			place(cx, tab, tonumber(session_id) :: number, before)
+		end
+	end,
+}
+
+-- A split dragged out of the main area, by pane id.
+local on_pane = {
+	-- onto a tab: joins it
+	join = function(cx, pane, tab_id)
+		if tostring(pane.tab) == tab_id then
+			return
+		end
+		local ok, why = cx.layout:move_to_tab(pane.pane, tonumber(tab_id) or -1)
+		if not ok then
+			cx:toast("error", "Couldn't move the split", why)
+		end
+	end,
+	-- onto a session: gets its own tab there
+	own = function(cx, pane, session_id)
+		local tab = find(cx.session:tabs(), pane.tab)
+		local session = find(cx.sessions:list(), tonumber(session_id) or -1)
+		if not tab or not session then
+			return
+		end
+		if #panes_of(cx, tab.id) == 1 then
+			if tab.session ~= session.id then
+				move_to_session(cx, tab, session) -- the whole tab, so keep its name and color
+			end
+			return
+		end
+		local new, why = cx.layout:move_to_new_tab(pane.pane, session.id)
+		if not new then
+			cx:toast("error", "Couldn't move the split", why)
+		end
+	end,
 }
 
 local on_session = {
@@ -349,7 +434,7 @@ tern.ui.mount(MOUNT, {
 	ui = "side",
 	slot = "sidebar.panel",
 	model = { groups = {} },
-	-- `value` is a tab or session id, then a tab character and an argument for some.
+	-- `value` is a tab, pane or session id, then a tab character and an argument for some.
 	event = function(ev, cx)
 		local id, arg = string.match(ev.value, "^(%d+)\t?(.*)$")
 		local num = tonumber(id)
@@ -360,6 +445,13 @@ tern.ui.mount(MOUNT, {
 			local tab = find(cx.session:tabs(), num)
 			if tab then
 				on_tab[ev.ev](cx, tab, arg)
+			end
+		elseif on_pane[ev.ev] then
+			for _, pane in cx.session:panes() do
+				if pane.pane == num then
+					on_pane[ev.ev](cx, pane, arg)
+					break
+				end
 			end
 		elseif on_session[ev.ev] then
 			local session = find(cx.sessions:list(), num)

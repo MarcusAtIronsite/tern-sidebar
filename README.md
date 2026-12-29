@@ -7,11 +7,14 @@ A [Tern](https://stencil.so/tern) plugin that replaces Tern's list of tabs in th
 - Orange dot: an agent is waiting on you
 - A tab's color goes on its name, blue dot and spinner
 - Click a row to go to its tab, or a session's name to fold it. A folded session keeps its dot if something inside is unread.
-- Hover a session for **+** (new tab), or a tab for **×** (close) and a card with its full name, folder, shortcut, CPU and RAM.
+- Drag a tab to reorder it, or into another session. Dropping it on a session's name puts it first there.
+- Drag a split onto a tab to join it, or onto a session's name to give it its own tab there.
+- Middle-click a tab to close it.
+- Hover a session for **+** (new tab), or a tab for **×** (close) and a card with its full name, folder, shortcut, CPU and RAM. For a running Claude chat, that is the folder Claude is really in, even if Tern has it wrong.
 - Right-click a tab: mark unread, rename, color (picked by dot), move, new tab, lock session, close.
 - Right-click a session: new tab, rename, lock, collapse.
 
-Closing asks first when something is running, and a locked session's tabs can't be closed from here.
+Closing asks first when a program is running (not for an idle shell or chat), and a locked session's tabs can't be closed from here.
 
 ## Install
 
@@ -23,6 +26,43 @@ After an edit: `tern plugin reload tern-sidebar`. To turn it off and get Tern's 
 
 CPU and RAM cover the tab's programs and everything they started. 100% CPU is one full core. They are measured only while you hover.
 
+## Following Claude into a worktree
+
+When a Claude chat switches to another git worktree, Tern doesn't notice: it keeps showing the old folder, and its Git view (⌥⌘G) opens the old checkout. `claude/tern-worktree.py` is a Claude Code hook that tells Tern about the move. It is separate from the plugin, and works without it.
+
+1. Link it into Claude's hooks folder:
+
+   ```sh
+   mkdir -p ~/.claude/hooks
+   ln -s ~/Documents/git/tern-sidebar/claude/tern-worktree.py ~/.claude/hooks/tern-worktree.py
+   ```
+
+2. Add this to `~/.claude/settings.json`, merging it with any `hooks` already there:
+
+   ```json
+   {
+     "hooks": {
+       "PostToolUse": [
+         {
+           "matcher": "EnterWorktree|ExitWorktree",
+           "hooks": [
+             { "type": "command", "command": "python3 -I ~/.claude/hooks/tern-worktree.py", "timeout": 10 }
+           ]
+         }
+       ]
+     }
+   }
+   ```
+
+3. Claude only switches when it uses its EnterWorktree tool, not after a plain `git worktree add`. To make it do that, add a rule to `~/.claude/CLAUDE.md`:
+
+   ```md
+   - When I ask for a worktree, create it next to the main checkout as `../<repo>-<ticket or short name>` with `git worktree add`, then switch this session into it with the EnterWorktree tool, passing its `path`.
+   - If I don't mention a worktree, work in the current checkout.
+   ```
+
+Then start a new chat. Claude asks before it enters a worktree outside the repo's `.claude/worktrees/`.
+
 ## Files
 
 | File | What it does |
@@ -30,6 +70,7 @@ CPU and RAM cover the tab's programs and everything they started. 100% CPU is on
 | `window.luau` | Reads tabs, panes and agents once a second, keeps unread marks and folds, acts on clicks |
 | `side.luau` | Draws the rows and the right-click menus |
 | `side.css` | How it looks |
+| `claude/tern-worktree.py` | The Claude Code hook above |
 | `frame.css` | Hides Tern's list and filter box, and fills the sidebar with the panel |
 
 Errors show as toasts in Tern and in `~/Library/Logs/Tern/tern.log`.

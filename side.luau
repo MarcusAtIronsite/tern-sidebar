@@ -5,7 +5,7 @@ type Tab = {
 	running: boolean, unread: boolean, active: boolean,
 }
 type Group = { id: string, name: string, locked: boolean, collapsed: boolean, tabs: { Tab } }
-type Model = { groups: { Group }, usage: { id: string, cpu: string, memory: string }? }
+type Model = { groups: { Group }, usage: { id: string, cpu: string, memory: string, path: string? }? }
 
 local COLORS = { "red", "orange", "yellow", "green", "teal", "blue", "purple", "pink" }
 local COLOR_ROWS = { "red", "orange", "yellow", "green", "teal", "blue", "purple", "pink", "none" }
@@ -51,9 +51,10 @@ local function fill_tip(ui)
 	ui.text("tip:name", t.label)
 	ui.text("tip:keys", t.keys)
 	ui.classes("tip:keys", if t.keys == "" then "gone" else "tip-keys")
-	ui.text("tip:path", t.path)
-	ui.classes("tip:path", if t.path == "" then "gone" else "tip-path")
 	local mine = if usage and usage.id == t.id then usage else nil
+	local path = if mine and mine.path then mine.path else t.path
+	ui.text("tip:path", path)
+	ui.classes("tip:path", if path == "" then "gone" else "tip-path")
 	for name, value in { cpu = if mine then mine.cpu else "–", ram = if mine then mine.memory else "–" } do
 		ui.text("tip:" .. name .. ":v", value)
 		ui.attr("tip:" .. name, "aria-label", string.upper(name) .. " " .. value)
@@ -106,12 +107,21 @@ local function dot_classes(t: Tab): string
 	return (if shows_unread(t) then " unread" else "") .. (if t.state ~= "" then " " .. t.state else "")
 end
 
+-- Only sends classes that changed: Tern adds its own to a row while it is dragged.
+local classes_of: { [string]: string } = {}
+local function set_classes(ui, key: string, classes: string)
+	if classes_of[key] ~= classes then
+		classes_of[key] = classes
+		ui.classes(key, classes)
+	end
+end
+
 local function fill(ui, model: Model)
 	groups, tabs, heads, usage = model.groups, {}, {}, model.usage
 	for _, g in model.groups do
 		heads["head:" .. g.id] = g
 		ui.text("name:" .. g.id, g.name)
-		ui.classes("group:" .. g.id, if g.collapsed then "group collapsed" else "group")
+		set_classes(ui, "group:" .. g.id, if g.collapsed then "group collapsed" else "group")
 		ui.classes("lock:" .. g.id, if g.locked then "lock on" else "lock")
 		-- A folded session still shows that something inside wants you.
 		local unread, waiting = false, false
@@ -120,7 +130,8 @@ local function fill(ui, model: Model)
 			waiting = waiting or t.state == "waiting"
 			local key = "tab:" .. t.id
 			tabs[key] = { tab = t, group = g, index = i }
-			ui.classes(
+			set_classes(
+				ui,
 				key,
 				"row" .. dot_classes(t) .. (if t.active then " active" else "")
 					.. (if t.color ~= "" then " tint c-" .. t.color else "")
@@ -128,7 +139,8 @@ local function fill(ui, model: Model)
 			ui.text("label:" .. t.id, t.label)
 			ui.attr(key, "aria-label", t.label .. (if t.state == "working" then ", working" elseif t.unread then ", unread" else ""))
 		end
-		ui.classes(
+		set_classes(
+			ui,
 			"head:" .. g.id,
 			"head" .. (if g.collapsed and unread then " unread" else "")
 				.. (if g.collapsed and waiting then " waiting" else "")
@@ -147,6 +159,7 @@ end
 local function build(ui, model: Model)
 	hide_tip(ui)
 	hide_colors(ui)
+	classes_of = {}
 	if shape ~= "" then
 		ui.remove("root")
 	end
@@ -161,6 +174,7 @@ local function build(ui, model: Model)
 		add(ui, head, "group:" .. g.id, "button")
 		ui.bind(head, "click")
 		ui.bind(head, "contextmenu")
+		ui.bind(head, "drop")
 		add(ui, "chev:" .. g.id, head, "span", "chev")
 		ui.icon("chev:" .. g.id, "chev-r")
 		add(ui, "name:" .. g.id, head, "span", "name")
@@ -173,6 +187,8 @@ local function build(ui, model: Model)
 		ui.attr("new:" .. g.id, "aria-label", "New tab in " .. g.name)
 		add(ui, "items:" .. g.id, "group:" .. g.id, "div", "items")
 		add(ui, "rows:" .. g.id, "items:" .. g.id, "div", "rows")
+		ui.bind("rows:" .. g.id, "drop")
+		ui.attr("rows:" .. g.id, "data-drop-accept", "tab:")
 		for _, t in g.tabs do
 			local key = "tab:" .. t.id
 			add(ui, key, "rows:" .. g.id, "button")
@@ -180,6 +196,11 @@ local function build(ui, model: Model)
 			ui.bind(key, "contextmenu")
 			ui.bind(key, "pointerenter")
 			ui.bind(key, "pointerleave")
+			ui.bind(key, "pointerdown")
+			ui.bind(key, "pointerup")
+			ui.drag(key, "tab:" .. t.id, { axis = "y" })
+			ui.bind(key, "drop") -- splits land on a row, tabs between rows
+			ui.attr(key, "data-drop-accept", "tern-pane:")
 			add(ui, "dot:" .. t.id, key, "span", "dot")
 			add(ui, "label:" .. t.id, key, "span", "label")
 			add(ui, "close:" .. t.id, key, "span", "act close")
@@ -316,6 +337,8 @@ local function ask_close(ui, key: string, row)
 	})
 end
 
+local middle_down: string? = nil -- the row a middle press began on
+
 local function tab_event(ui, ev, row)
 	local id = row.tab.id
 	if ev.ev == "pointerenter" then
@@ -334,10 +357,16 @@ local function tab_event(ui, ev, row)
 		ui.send(ev.key, "unhover", id)
 		return
 	end
-	if ev.ev == "click" or ev.ev == "contextmenu" then
-		hide_tip(ui)
+	if ev.ev == "click" or ev.ev == "contextmenu" or ev.ev == "pointerdown" then
+		hide_tip(ui) -- a press may start a drag
 	end
-	if ev.ev == "click" then
+	if ev.ev == "pointerdown" then
+		middle_down = if ev.button == "middle" then ev.key else nil
+	elseif ev.ev == "pointerup" then
+		if ev.button == "middle" and middle_down == ev.key then
+			ask_close(ui, ev.key, row)
+		end
+	elseif ev.ev == "click" then
 		if ev.target == "close:" .. id then
 			ask_close(ui, ev.key, row)
 		else
@@ -367,6 +396,29 @@ local function tab_event(ui, ev, row)
 	end
 end
 
+-- A tab was dropped among a session's rows, or on its name: that puts it first. Or a split
+-- was, from Tern's main area: on a row it joins that tab, on a name it gets its own tab.
+local function drop_event(ui, ev)
+	local zone, session = string.match(ev.key, "^(%a+):(%d+)$")
+	local pane = string.match(ev.value, "^tern%-pane:(%d+)")
+	if pane and session and zone ~= "rows" then
+		ui.send(ev.key, if zone == "tab" then "join" else "own", pane .. "\t" .. session)
+		return
+	end
+	local id, before = string.match(ev.value, "^tab:(%d+)\t%-?%d*\t(.*)$")
+	if not id or not session or zone == "tab" then
+		return
+	end
+	if zone == "head" then
+		before = "first"
+	else
+		before = string.match(before, "^tab:(%d+)$") or "last"
+	end
+	if before ~= id then
+		ui.send(ev.key, "place", id .. "\t" .. session .. " " .. before)
+	end
+end
+
 local function head_event(ui, ev, g: Group)
 	if ev.ev == "click" then
 		ui.send(ev.key, if ev.target == "new:" .. g.id then "s:new" else "s:fold", g.id)
@@ -387,7 +439,9 @@ return {
 	mount = draw,
 	update = draw,
 	event = function(ui, ev)
-		if tabs[ev.key] then
+		if ev.ev == "drop" then
+			drop_event(ui, ev)
+		elseif tabs[ev.key] then
 			tab_event(ui, ev, tabs[ev.key])
 		elseif string.sub(ev.key, 1, 6) == "colors" or string.sub(ev.key, 1, 6) == "color:" then
 			color_event(ui, ev)
