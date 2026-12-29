@@ -9,7 +9,6 @@ type Group = { id: string, name: string, locked: boolean, collapsed: boolean, ta
 type Model = { groups: { Group }, usage: { id: string, cpu: string, memory: string, path: string? }? }
 
 local COLORS = { "red", "orange", "yellow", "green", "teal", "blue", "purple", "pink" }
-local COLOR_ROWS = { "red", "orange", "yellow", "green", "teal", "blue", "purple", "pink", "none" }
 
 local groups: { Group } = {}
 local tabs: { [string]: { tab: Tab, group: Group, index: number } } = {} -- by row key
@@ -47,17 +46,23 @@ local function draw_pr(ui, key: string, state: string)
 end
 
 local TIP_MS = 350
+local SUB_MS = 250
 local over: string? = nil -- the row key under the pointer
 local tip_timer: number? = nil
 local tip_open = false
 
-local colors_for: string? = nil -- the row key the color menu is open for
-local color_focus = "" -- the item the arrow keys are on
+-- The open right-click menu of a tab: its row, its items, and the item whose submenu is open.
+local menu: { key: string, items: { any }, sub: number?, focus: string }? = nil
+local sub_timer: number? = nil
 
-local function hide_colors(ui)
-	if colors_for then
-		ui.remove("colors")
-		colors_for = nil
+local function hide_menu(ui)
+	if sub_timer then
+		ui.cancel(sub_timer)
+		sub_timer = nil
+	end
+	if menu then
+		ui.remove("menu")
+		menu = nil
 	end
 end
 
@@ -217,7 +222,7 @@ end
 
 local function build(ui, model: Model)
 	hide_tip(ui)
-	hide_colors(ui)
+	hide_menu(ui)
 	classes_of = {}
 	drawn = {}
 	if shape ~= "" then
@@ -291,24 +296,57 @@ local function draw(ui, model: Model)
 	fill_tip(ui)
 end
 
-local menu_at = { x = 0, y = 0 } -- the right-click, in the window
-local row_at = { 0, 0 } -- and in its row
+local row_at = { 0, 0 } -- the right-click, in its row
 
 local function lock_row(g: Group)
 	return if g.locked then { id = "s:unlock", label = "Unlock session" } else { id = "s:lock", label = "Lock session" }
 end
 
-local function tab_menu(ui, key: string, row)
+local function open_items(what: string)
+	return { { id = what .. "=tern", label = "Open in Tern" }, { id = what .. "=browser", label = "Open in browser" } }
+end
+
+local function color_items(current: string)
+	local items = {}
+	for _, color in COLORS do
+		table.insert(items, {
+			id = "color=" .. color, color = color, checked = color == current,
+			label = string.upper(string.sub(color, 1, 1)) .. string.sub(color, 2),
+		})
+	end
+	if current ~= "" then
+		table.insert(items, { id = "color=none", color = "none", label = "No color" })
+	end
+	return items
+end
+
+local function move_items(row)
+	local items: { any } = {
+		{ id = "up", label = "Move up", disabled = row.index == 1 },
+		{ id = "down", label = "Move down", disabled = row.index == #row.group.tabs },
+	}
+	if #groups > 1 then
+		table.insert(items, "-")
+	end
+	for _, g in groups do
+		if g.id ~= row.group.id then
+			table.insert(items, { id = "send=" .. g.id, label = "To " .. g.name })
+		end
+	end
+	return items
+end
+
+local function menu_items(row): { any }
 	local t = row.tab
 	local items: { any } = {
-		if row.tab.unread then { id = "read", label = "Mark as read" } else { id = "unread", label = "Mark as unread" },
+		if t.unread then { id = "read", label = "Mark as read" } else { id = "unread", label = "Mark as unread" },
 		"-",
 	}
 	if t.pr then
-		table.insert(items, { id = "pr", label = "Open PR #" .. t.pr.number })
+		table.insert(items, { label = "Open PR #" .. t.pr.number, items = open_items("pr") })
 	end
 	if t.ticket ~= "" then
-		table.insert(items, { id = "ticket", label = "Open " .. t.ticket })
+		table.insert(items, { label = "Open " .. t.ticket, items = open_items("ticket") })
 	end
 	if t.chat then
 		table.insert(items, { id = "link", label = "Link PR or ticket…" })
@@ -316,8 +354,8 @@ local function tab_menu(ui, key: string, row)
 	end
 	for _, item in {
 		{ id = "rename", label = "Rename tab…" },
-		{ id = "colors", label = "Color…" },
-		{ id = "move", label = "Move…" },
+		{ label = "Color", items = color_items(t.color) },
+		{ label = "Move", items = move_items(row) },
 		"-",
 		{ id = "s:new", label = "New tab" },
 		lock_row(row.group),
@@ -326,89 +364,188 @@ local function tab_menu(ui, key: string, row)
 	} :: { any } do
 		table.insert(items, item)
 	end
-	ui.menu(key, items, menu_at)
+	return items
 end
 
--- Tern's menus only take text, so the colors get a small menu of their own, with dots.
-local function color_menu(ui, key: string, row)
-	hide_colors(ui)
-	colors_for = key
-	add(ui, "colors", "", "div", "colors")
-	ui.attr("colors", "role", "menu")
-	ui.attr("colors", "aria-label", "Tab color")
-	ui.bind("colors", "dismiss")
-	add(ui, "colors:back", "colors", "div", "colors-back") -- a click outside closes it
-	ui.bind("colors:back", "pointerdown")
-	ui.bind("colors:back", "contextmenu")
-	ui.shortcut("colors", "escape", "close")
-	ui.shortcut("colors", "up", "up")
-	ui.shortcut("colors", "down", "down")
-	color_focus = "color:" .. (if row.tab.color ~= "" then row.tab.color else COLORS[1])
-	for _, color in COLOR_ROWS do
-		if color ~= "none" or row.tab.color ~= "" then
-			local item = "color:" .. color
-			local on = color == row.tab.color
-			add(ui, item, "colors", "button", "color c-" .. color)
-			ui.attr(item, "role", "menuitemradio")
-			ui.attr(item, "aria-checked", if on then "true" else "false")
-			ui.bind(item, "click")
-			add(ui, item .. ":dot", item, "span", "swatch")
-			add(ui, item .. ":name", item, "span", "color-name")
-			ui.text(item .. ":name", if color == "none" then "No color" else string.upper(string.sub(color, 1, 1)) .. string.sub(color, 2))
-			if on then
-				add(ui, item .. ":on", item, "span", "color-on")
-				ui.icon(item .. ":on", "check")
+-- Item keys are "mi:<n>" in the menu and "ms:<n>" in its submenu.
+local function add_items(ui, parent: string, prefix: string, items: { any })
+	for i, item in items do
+		local key = prefix .. i
+		if item == "-" then
+			add(ui, key, parent, "div", "menu-line")
+		else
+			add(ui, key, parent, "button", "menu-item" .. (if item.destructive then " bad" else "") .. (if item.disabled then " off" else ""))
+			ui.attr(key, "role", if item.checked ~= nil then "menuitemradio" else "menuitem")
+			ui.bind(key, "pointerenter")
+			ui.bind(key, "click")
+			if item.disabled then
+				ui.attr(key, "aria-disabled", "true")
+			end
+			if item.color then
+				add(ui, key .. ":dot", key, "span", "swatch c-" .. item.color)
+			end
+			add(ui, key .. ":name", key, "span", "menu-name")
+			ui.text(key .. ":name", item.label)
+			if item.checked ~= nil then
+				ui.attr(key, "aria-checked", if item.checked then "true" else "false")
+			end
+			if item.checked or item.items then
+				add(ui, key .. ":end", key, "span", "menu-end")
+				ui.icon(key .. ":end", if item.items then "chev-r" else "check")
+			end
+			if item.items then
+				ui.attr(key, "aria-haspopup", "menu")
 			end
 		end
 	end
+end
+
+local function focus_item(ui, key: string)
+	if menu then
+		menu.focus = key
+		ui.focus(key)
+	end
+end
+
+local function claim_keys(ui, key: string)
+	for _, chord in { "escape", "up", "down", "left", "right" } do
+		ui.shortcut(key, chord, chord)
+	end
+end
+
+local function close_sub(ui)
+	if menu and menu.sub then
+		ui.classes("mi:" .. menu.sub, "menu-item")
+		ui.remove("menu:sub")
+		menu.sub = nil
+	end
+end
+
+local function open_sub(ui, i: number)
+	if not menu or menu.sub == i then
+		return
+	end
+	close_sub(ui)
+	menu.sub = i
+	ui.classes("mi:" .. i, "menu-item open")
+	add(ui, "menu:sub", "menu", "div", "menu")
+	ui.attr("menu:sub", "role", "menu")
+	ui.attr("menu:sub", "aria-label", menu.items[i].label)
+	add_items(ui, "menu:sub", "ms:", menu.items[i].items)
+	claim_keys(ui, "menu:sub") -- a layer of its own, so the menu's keys don't reach it
+	ui.layer("menu:sub", "menu", { trap = "none" })
+	ui.anchor("menu:sub", "mi:" .. i, { side = "right", gap = 2, dismiss = false })
+end
+
+-- Tern's own menus have no submenus here, so this one is drawn to match them.
+local function show_menu(ui, key: string, row)
+	hide_menu(ui)
+	local items = menu_items(row)
+	menu = { key = key, items = items, sub = nil, focus = "mi:1" }
+	add(ui, "menu", "", "div", "menu")
+	ui.attr("menu", "role", "menu")
+	ui.attr("menu", "aria-label", row.tab.label)
+	ui.bind("menu", "dismiss")
+	add(ui, "menu:back", "menu", "div", "menu-back") -- a click outside closes it
+	ui.bind("menu:back", "pointerdown")
+	ui.bind("menu:back", "contextmenu")
+	claim_keys(ui, "menu")
+	add_items(ui, "menu", "mi:", items)
 	-- "modal", because only then does it take the keyboard from the terminal.
-	ui.layer("colors", "menu", { focus = color_focus, trap = "modal" })
-	ui.anchor("colors", key, { side = "below", gap = 0, point = row_at })
+	ui.layer("menu", "menu", { focus = "mi:1", trap = "modal" })
+	ui.anchor("menu", key, { side = "below", gap = 0, point = row_at })
 end
 
-local function color_event(ui, ev)
-	local key = colors_for
-	local row = key and tabs[key]
-	if ev.ev == "click" and key and row then
-		local color = string.sub(ev.key, #"color:" + 1)
-		hide_colors(ui)
-		ui.send(key, "color", row.tab.id .. "\t" .. color)
-	elseif ev.key == "colors:back" or ev.ev == "dismiss" or ev.value == "close" then
-		hide_colors(ui)
-	elseif ev.ev == "shortcut" and row then
-		local count = if row.tab.color ~= "" then #COLOR_ROWS else #COLORS
-		local at = table.find(COLOR_ROWS, string.sub(color_focus, #"color:" + 1)) or 1
-		at = (at - 1 + (if ev.value == "up" then -1 else 1)) % count + 1
-		color_focus = "color:" .. COLOR_ROWS[at]
-		ui.focus(color_focus)
-	end
-end
-
-local function move_menu(ui, key: string, row)
-	local items: { any } = {
-		{ id = "up", label = "Move up", disabled = row.index == 1 },
-		{ id = "down", label = "Move down", disabled = row.index == #row.group.tabs },
-	}
-	local first = true
-	for _, g in groups do
-		if g.id ~= row.group.id then
-			if first then
-				table.insert(items, "-")
-				first = false
+-- The next item up or down from the one in focus, skipping lines and disabled ones.
+local function step(ui, by: number)
+	local prefix, at = string.match(menu.focus, "^(m[is]:)(%d+)$")
+	local items = if prefix == "ms:" then menu.items[menu.sub].items else menu.items
+	local i = tonumber(at) :: number
+	for _ = 1, #items do
+		i = (i - 1 + by) % #items + 1
+		if items[i] ~= "-" and not items[i].disabled then
+			if prefix == "mi:" then
+				close_sub(ui)
 			end
-			table.insert(items, { id = "send=" .. g.id, label = "To " .. g.name })
+			focus_item(ui, prefix .. i)
+			return
 		end
 	end
-	ui.menu(key, items, menu_at)
 end
 
--- A menu opened while the one before it is still answering never answers itself.
-local function next_menu(ui, key: string, open)
-	ui.after(60, function(later)
-		if tabs[key] then
-			open(later, key, tabs[key])
+local function enter_sub(ui, i: number)
+	open_sub(ui, i)
+	for n, item in menu.items[i].items do
+		if item ~= "-" and not item.disabled then
+			focus_item(ui, "ms:" .. n)
+			return
 		end
-	end, key)
+	end
+end
+
+local choose -- below
+
+local function menu_event(ui, ev)
+	local row = menu and tabs[menu.key]
+	if not menu or not row or ev.key == "menu:back" or ev.ev == "dismiss" then
+		hide_menu(ui)
+		return
+	end
+	local prefix, at = string.match(if ev.ev == "shortcut" then menu.focus else ev.key, "^(m[is]:)(%d+)$")
+	local i = tonumber(at)
+	if not i then
+		return
+	end
+	local in_sub = prefix == "ms:"
+	local item = if in_sub then menu.sub and menu.items[menu.sub].items[i] else menu.items[i]
+	if not item then
+		return
+	end
+	if ev.ev == "pointerenter" then
+		if sub_timer then
+			ui.cancel(sub_timer)
+			sub_timer = nil
+		end
+		if not item.disabled then
+			focus_item(ui, ev.key)
+		end
+		if in_sub or menu.sub == i then
+			return
+		end
+		local function follow(later)
+			sub_timer = nil
+			if item.items then
+				open_sub(later, i)
+			else
+				close_sub(later)
+			end
+		end
+		if menu.sub then
+			sub_timer = ui.after(SUB_MS, follow) -- time to cross other items on the way to the submenu
+		else
+			follow(ui)
+		end
+	elseif ev.ev == "click" and not item.disabled then
+		if item.items then
+			open_sub(ui, i)
+		else
+			local key = menu.key
+			hide_menu(ui)
+			choose(ui, key, row, item.id)
+		end
+	elseif ev.ev == "shortcut" then
+		if ev.value == "up" or ev.value == "down" then
+			step(ui, if ev.value == "up" then -1 else 1)
+		elseif ev.value == "right" and not in_sub and item.items then
+			enter_sub(ui, i)
+		elseif in_sub and (ev.value == "left" or ev.value == "escape") then
+			local parent = menu.sub
+			close_sub(ui)
+			focus_item(ui, "mi:" .. parent)
+		elseif ev.value == "escape" then
+			hide_menu(ui)
+		end
+	end
 end
 
 local function ask_close(ui, key: string, row)
@@ -465,26 +602,23 @@ local function tab_event(ui, ev, row)
 			ui.send(ev.key, "open", id)
 		end
 	elseif ev.ev == "contextmenu" then
-		menu_at = { x = ev.clientX, y = ev.clientY }
 		row_at = { ev.x, ev.y }
-		tab_menu(ui, ev.key, row)
+		show_menu(ui, ev.key, row)
 	elseif ev.ev == "confirm" then
 		if ev.value == "confirm" then
 			ui.send(ev.key, "close", id)
 		end
-	elseif ev.ev == "menu" and ev.value ~= "" then
-		local choice, arg = string.match(ev.value, "^([^=]+)=?(.*)$")
-		if choice == "colors" then
-			color_menu(ui, ev.key, row) -- in this event, so it can take the keyboard
-		elseif choice == "move" then
-			next_menu(ui, ev.key, move_menu)
-		elseif choice == "ask-close" then
-			ask_close(ui, ev.key, row)
-		elseif string.sub(choice, 1, 2) == "s:" then
-			ui.send(ev.key, choice, row.group.id)
-		else
-			ui.send(ev.key, choice, id .. "\t" .. arg)
-		end
+	end
+end
+
+function choose(ui, key: string, row, value: string)
+	local choice, arg = string.match(value, "^([^=]+)=?(.*)$")
+	if choice == "ask-close" then
+		ask_close(ui, key, row)
+	elseif string.sub(choice, 1, 2) == "s:" then
+		ui.send(key, choice, row.group.id)
+	else
+		ui.send(key, choice, row.tab.id .. "\t" .. arg)
 	end
 end
 
@@ -536,8 +670,8 @@ return {
 			drop_event(ui, ev)
 		elseif tabs[ev.key] then
 			tab_event(ui, ev, tabs[ev.key])
-		elseif string.sub(ev.key, 1, 6) == "colors" or string.sub(ev.key, 1, 6) == "color:" then
-			color_event(ui, ev)
+		elseif ev.key == "menu" or string.find(ev.key, "^menu:") or string.find(ev.key, "^m[is]:") then
+			menu_event(ui, ev)
 		elseif heads[ev.key] then
 			head_event(ui, ev, heads[ev.key])
 		end

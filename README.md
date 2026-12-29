@@ -42,6 +42,8 @@ GitHub is asked about all linked PRs in one request, once a minute, when a link 
 
 A tab with several chats shows the link of the one in front.
 
+Clicking either icon opens your browser. Right-click > **Open PR** or **Open SW-1234** also offers **Open in Tern**, a split next to the chat: PRs in Tern's own GitHub view, tickets in Tern's browser, which needs its own sign-in to Linear.
+
 ## Following Claude into a worktree
 
 When a Claude chat switches to another git worktree, Tern doesn't notice: it keeps showing the old folder, and its Git view (⌥⌘G) opens the old checkout. `claude/tern-worktree.py` is a Claude Code hook that tells Tern about the move. It is separate from the plugin, and works without it.

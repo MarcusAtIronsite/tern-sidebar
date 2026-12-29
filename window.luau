@@ -433,22 +433,57 @@ local function open_url(url: string)
 	tern.process.run({ "/usr/bin/open", url }, { timeout_ms = 5000 }, function() end)
 end
 
-local function open_pr(cx, tab)
+-- `where` is "tern" for a split next to the chat, else it is your browser.
+local function open_pr(cx, tab, where)
 	local chat = chat_of(tab, cx.session:panes())
 	local pr = chat and links.get(chat.pane)
-	if pr then
+	if not chat or not pr then
+		return
+	elseif where ~= "tern" then
 		open_url(pr.url)
+		return
 	end
-end
-
-local function open_ticket(cx, tab)
-	local chat = chat_of(tab, cx.session:panes())
-	if chat then
-		local _, ticket = links.get(chat.pane)
-		if ticket then
-			open_url(links.ticket_url(ticket))
+	local title = "#" .. pr.number .. " "
+	for _, p in panes_of(cx, tab.id) do
+		if p.kind == "github" and string.sub(p.title, 1, #title) == title then
+			cx.layout:focus(p.pane) -- already open there
+			return
 		end
 	end
+	cx.layout:focus(chat.pane)
+	cx:open(pr.url) -- Tern's own GitHub view, which signs in with gh
+end
+
+local function open_ticket(cx, tab, where)
+	local chat = chat_of(tab, cx.session:panes())
+	if not chat then
+		return
+	end
+	local _, ticket = links.get(chat.pane)
+	if not ticket then
+		return
+	end
+	local url = links.ticket_url(ticket)
+	if where ~= "tern" then
+		open_url(url)
+		return
+	end
+	for _, p in panes_of(cx, tab.id) do
+		-- Linear adds the title to a ticket's address
+		if p.kind == "browser" and p.url and (p.url == url or string.sub(p.url, 1, #url + 1) == url .. "/") then
+			cx.layout:focus(p.pane)
+			return
+		end
+	end
+	cx.layout:focus(chat.pane)
+	cx.browser:call({ op = "open", owner = chat.pane, url = url, how = "beside" }):next(function(result, err, later)
+		local block = result and result.ok and result.ok.block
+		if later and block then
+			later.browser:call({ op = "release", block = block }) -- yours from here, not the plugin's
+		elseif later then
+			later:toast("error", "Couldn't open the ticket", result and result.error and result.error.message or err)
+		end
+	end)
 end
 
 local function link_tab(cx, tab)

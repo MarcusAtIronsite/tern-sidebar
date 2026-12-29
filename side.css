@@ -491,8 +491,8 @@
 	display: none;
 }
 
-/* The color menu, measured to match Tern's own menus. */
-.colors {
+/* The right-click menu and its submenus, measured to match Tern's own menus. */
+.menu {
 	display: flex;
 	flex-direction: column;
 	min-width: 150px;
@@ -502,12 +502,17 @@
 	backdrop-filter: var(--pop-filter);
 	box-shadow: var(--pop-shadow);
 }
-.colors-back {
+.menu-back {
 	position: absolute;
 	inset: -4000px;
 	z-index: -1;
 }
-.color {
+.menu-line {
+	height: 1px;
+	margin: 4px 9px;
+	background: var(--l1);
+}
+.menu-item {
 	display: flex;
 	align-items: center;
 	gap: 8px;
@@ -521,11 +526,20 @@
 	font-size: var(--fs-chrome);
 	line-height: var(--lh-chrome);
 	text-align: left;
+	white-space: nowrap;
 }
-.color:hover,
-.color:focus {
+/* The focus follows the pointer, so only one item is lit. */
+.menu-item:focus,
+.menu-item.open {
 	outline: none;
+	box-shadow: none;
 	background: var(--fill-2);
+}
+.menu-item.bad {
+	color: var(--bad);
+}
+.menu-item.off {
+	opacity: 0.4;
 }
 .swatch {
 	flex: none;
@@ -534,18 +548,18 @@
 	border-radius: 50%;
 	background: var(--tint);
 }
-.c-none .swatch {
+.swatch.c-none {
 	background: transparent;
 	border: 1.5px solid var(--t3);
 }
-.color-name {
+.menu-name {
 	flex: 1;
 }
-.color-on,
-.color-on .ico {
+.menu-end,
+.menu-end .ico {
 	display: block;
 	flex: none;
-	width: 12px;
-	height: 12px;
-	color: var(--t2);
+	width: 11px;
+	height: 11px;
+	color: var(--t3);
 }
