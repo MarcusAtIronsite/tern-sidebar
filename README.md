@@ -12,7 +12,7 @@ A [Tern](https://stencil.so/tern) plugin that replaces Tern's list of tabs in th
 - Middle-click a tab to close it.
 - Hover a session for **+** (new tab), or a tab for **×** (close) and a card with its full name, folder, shortcut, CPU and RAM. For a running Claude chat, that is the folder Claude is really in, even if Tern has it wrong.
 - Right-click a tab: mark unread, rename, color (picked by dot), move, new tab, lock session, close.
-- Right-click a session: new tab, rename, lock, collapse.
+- Right-click a session: new tab, rename, set folder, lock, collapse. With a folder set, new tabs in that session (⌘T or **+**) always start there. Without one they start in the current tab's folder, as in Tern.
 
 Closing asks first when a program is running (not for an idle shell or chat), and a locked session's tabs can't be closed from here.
 

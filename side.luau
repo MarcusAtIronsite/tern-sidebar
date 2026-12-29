@@ -426,6 +426,7 @@ local function head_event(ui, ev, g: Group)
 		ui.menu(ev.key, {
 			{ id = "s:new", label = "New tab" },
 			{ id = "s:rename", label = "Rename session…" },
+			{ id = "s:folder", label = "Set folder…" },
 			lock_row(g),
 			"-",
 			{ id = "s:fold", label = if g.collapsed then "Expand" else "Collapse" },

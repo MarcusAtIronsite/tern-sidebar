@@ -8,6 +8,9 @@ local POLL_MS = 1000
 local marked: { [string]: boolean } = tern.kv.get("marked") or {}
 -- Sessions folded in this panel, by session id. Tern's own list folds separately.
 local collapsed: { [string]: boolean } = tern.kv.get("collapsed") or {}
+-- Where new tabs start, by session id. Tern itself starts one in the focused tab's folder,
+-- which is a worktree once a chat has moved into it.
+local folders: { [string]: string } = tern.kv.get("folders") or {}
 local last_tab: number? = nil
 local last_model = ""
 
@@ -242,11 +245,76 @@ local function mark_read(cx, tab)
 	end
 end
 
+local function full_path(path: string): string
+	return if path == "~" or string.sub(path, 1, 2) == "~/" then HOME .. string.sub(path, 2) else path
+end
+
+-- Opens a tab in the session's own folder, running what the new_blocks setting says. False when
+-- the session has no folder, or the setting is to ask: the built-in command does those.
+local function open_in_folder(cx, session): boolean
+	local folder = folders[tostring(session.id)]
+	local kind = cx.settings:get("new_blocks")
+	if not folder or (kind ~= nil and kind ~= "Shell" and kind ~= "Agent") then
+		return false
+	end
+	local command = if kind == "Agent" then cx.settings:get("agent_command") else nil
+	if kind == "Agent" and (type(command) ~= "string" or command == "") then
+		return false
+	end
+	return cx.layout:new_tab({ cwd = full_path(folder), command = command }) ~= nil
+end
+
 local function new_tab_in(cx, session)
 	if not session.current then
 		cx.sessions:switch(session.id)
 	end
-	cx:command("new_tab") -- the built-in one, so it opens what your settings say
+	if not open_in_folder(cx, session) then
+		cx:command("new_tab") -- the built-in one, so it opens what your settings say
+	end
+end
+
+-- ⌘T, the top bar's + and the palette
+tern.override("new_tab", function(cx)
+	for _, session in cx.sessions:list() do
+		if session.current then
+			return open_in_folder(cx, session)
+		end
+	end
+	return false
+end)
+
+local function set_folder(cx, session)
+	local key = tostring(session.id)
+	cx:prompt({
+		value = folders[key] or "",
+		placeholder = "Folder for new tabs, like ~/code/app (empty: the current tab's)",
+		icon = "folder",
+		action = "set",
+	}):next(function(answer, _err, later)
+		if not answer or not later then
+			return
+		end
+		local path = string.match(answer, "^%s*(.-)%s*$") or ""
+		if #path > 1 then
+			path = string.gsub(path, "/+$", "")
+		end
+		if path == "" then
+			folders[key] = nil
+			tern.kv.set("folders", folders)
+			return
+		end
+		tern.process.run({ "/bin/test", "-d", full_path(path) }, { timeout_ms = 3000 }, function(result, after)
+			if result.status == 0 then
+				folders[key] = short_path(full_path(path))
+				tern.kv.set("folders", folders)
+				if after then
+					after:toast("success", "New tabs in " .. session.name .. " start in " .. folders[key])
+				end
+			elseif after then
+				after:toast("error", "No such folder", path)
+			end
+		end)
+	end)
 end
 
 local function rename_tab(cx, tab)
@@ -422,6 +490,7 @@ local on_session = {
 	end,
 	["s:new"] = new_tab_in,
 	["s:rename"] = rename_session,
+	["s:folder"] = set_folder,
 	["s:lock"] = function(cx, session)
 		set_locked(cx, session, true)
 	end,
