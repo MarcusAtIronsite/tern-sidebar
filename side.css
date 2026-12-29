@@ -1,16 +1,29 @@
 /* Sizes and timings follow Tern's own side tab list. */
+.list {
+	height: 100%;
+	overflow-x: hidden;
+	overflow-y: auto;
+	scrollbar-width: none;
+	scroll-padding-top: 28px; /* a session's name covers this much */
+	scroll-timeline-name: --list;
+	scroll-timeline-axis: block;
+}
 .chats {
 	display: flex;
 	flex-direction: column;
 	gap: 6px;
-	overflow-y: auto;
 }
 .group {
 	flex: none;
 	display: flex;
 	flex-direction: column;
 }
+/* It stays at the top while its tabs scroll by. The sidebar is see-through, so nothing can
+   cover them there: .items cuts them off at its lower edge instead. */
 .head {
+	position: sticky;
+	top: 0;
+	z-index: 1;
 	display: flex;
 	align-items: center;
 	gap: 6px;
@@ -76,7 +89,37 @@
 	grid-template-columns: minmax(0, 1fr); /* long names never widen it, even while dragging */
 	grid-template-rows: 1fr;
 	transition: grid-template-rows 0.35s var(--out);
+	/* Cuts off as much as is scrolled past --y, where this session starts; less than none
+	   before that. */
+	--y: calc(var(--y0, 0px) + var(--y1, 0px) + var(--y2, 0px) + var(--y3, 0px) + var(--y4, 0px) + var(--y5, 0px) + var(--y6, 0px) + var(--y7, 0px) + var(--y8, 0px) + var(--y9, 0px) + var(--y10, 0px) + var(--y11, 0px) + var(--y12, 0px));
+	animation: chat-under-head linear both;
+	animation-timeline: --list;
+	animation-range: 0px 8192px;
 }
+.items:has(.dragging) {
+	animation: none; /* or it would cut a tab dragged to another session */
+}
+@keyframes chat-under-head {
+	from {
+		clip-path: inset(calc(0px - var(--y)) -20px -20px -20px);
+	}
+	to {
+		clip-path: inset(calc(8192px - var(--y)) -20px -20px -20px);
+	}
+}
+.y0 { --y0: 1px; }
+.y1 { --y1: 2px; }
+.y2 { --y2: 4px; }
+.y3 { --y3: 8px; }
+.y4 { --y4: 16px; }
+.y5 { --y5: 32px; }
+.y6 { --y6: 64px; }
+.y7 { --y7: 128px; }
+.y8 { --y8: 256px; }
+.y9 { --y9: 512px; }
+.y10 { --y10: 1024px; }
+.y11 { --y11: 2048px; }
+.y12 { --y12: 4096px; }
 .group.collapsed .items {
 	grid-template-rows: 0fr;
 }

@@ -167,11 +167,31 @@ local function dot_classes(t: Tab): string
 end
 
 -- Only sends classes that changed: Tern adds its own to a row while it is dragged.
+local shown = "" -- the tab in front, last time
 local classes_of: { [string]: string } = {}
 local function set_classes(ui, key: string, classes: string)
 	if classes_of[key] ~= classes then
 		classes_of[key] = classes
 		ui.classes(key, classes)
+	end
+end
+
+-- A session's name stays at the top while its tabs scroll by, and side.css cuts the tabs off
+-- under it. For that it needs how far down each session starts, so these match its sizes. Tern
+-- takes no inline styles from here, so the number goes over as classes, one per binary digit.
+local HEAD_H, ROW_H, ROW_GAP, GROUP_GAP = 28, 30, 1, 6
+local function set_offsets(ui, model: Model)
+	local y = 0
+	for _, g in model.groups do
+		local classes = "items"
+		for bit = 0, 12 do
+			if bit32.btest(y, bit32.lshift(1, bit)) then
+				classes ..= " y" .. bit
+			end
+		end
+		set_classes(ui, "items:" .. g.id, classes)
+		local h = if g.collapsed or #g.tabs == 0 then 0 else #g.tabs * (ROW_H + ROW_GAP) - ROW_GAP
+		y += HEAD_H + h + GROUP_GAP
 	end
 end
 
@@ -239,7 +259,8 @@ local function build(ui, model: Model)
 	if shape == "" then
 		return
 	end
-	add(ui, "root", "", "div", "chats")
+	add(ui, "list", "", "div", "list") -- stays, so it keeps its scroll position
+	add(ui, "root", "list", "div", "chats")
 	for _, g in model.groups do
 		add(ui, "group:" .. g.id, "root", "div")
 		local head = "head:" .. g.id
@@ -312,7 +333,16 @@ local function draw(ui, model: Model)
 		build(ui, model)
 	end
 	fill(ui, model)
+	set_offsets(ui, model)
 	fill_tip(ui)
+	for key, row in tabs do
+		if row.tab.active and key ~= shown then
+			shown = key
+			if not row.group.collapsed then
+				ui.scroll_into_view(key, "nearest")
+			end
+		end
+	end
 end
 
 local row_at = { 0, 0 } -- the right-click, in its row

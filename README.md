@@ -11,7 +11,7 @@ A [Tern](https://stencil.so/tern) plugin that replaces Tern's list of tabs in th
 - Linear logo: the chat's ticket. It opens up to the ticket's number under the pointer. Click it to open the ticket in Linear.
 - Diff, while you hover a tab with a PR: opens the PR's diff in Linear, in a split next to the chat.
 - A tab's color goes on its name, blue dot and working dots
-- Click a row to go to its tab, or a session's name to fold it. A folded session keeps its dot if something inside is unread.
+- Click a row to go to its tab, or a session's name to fold it. A session's name stays at the top while you scroll through its tabs, and going to a tab that is out of view scrolls to it. A folded session keeps its dot if something inside is unread.
 - Drag a tab to reorder it, or into another session. Dropping it on a session's name puts it first there.
 - Drag a split onto a tab to join it, or onto a session's name to give it its own tab there.
 - Middle-click a tab to close it.

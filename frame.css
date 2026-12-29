@@ -10,3 +10,8 @@
 	flex: 1 1 auto;
 	min-height: 0;
 }
+/* Tern lets the panel grow past the sidebar, so a long list would run off the bottom
+   instead of scrolling. */
+#sidebar > .plugin-mount[data-plugin='tern-sidebar'] > .plugin-ui {
+	height: 100%;
+}
