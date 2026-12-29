@@ -144,20 +144,43 @@
 	height: 8px;
 	border-radius: 4px;
 }
-/* Working: a turning ring like Tern's own. It is 2px bigger than the dot, and the
-   margin takes that back so labels stay put. */
-.row.working .dot {
-	width: 10px;
-	height: 10px;
-	margin: -1px;
-	border: 1.5px solid color-mix(in srgb, var(--t1) 20%, transparent);
-	border-top-color: var(--t1);
-	border-radius: 50%;
-	animation: chat-spin 0.9s linear infinite;
+/* Working: three dots that hop in turn. They are 4px wider than the dot, and the margin
+   takes that back so labels stay put. */
+.dot i {
+	display: none;
 }
-@keyframes chat-spin {
-	to {
-		transform: rotate(360deg);
+.row.working .dot {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	width: 12px;
+	margin: 0 -2px;
+	color: var(--t1);
+}
+.row.working .dot i {
+	display: block;
+	width: 3px;
+	height: 3px;
+	border-radius: 50%;
+	background: currentColor;
+	animation: chat-hop 1.1s ease-in-out infinite;
+}
+.row.working .dot i:nth-child(2) {
+	animation-delay: 0.15s;
+}
+.row.working .dot i:nth-child(3) {
+	animation-delay: 0.3s;
+}
+@keyframes chat-hop {
+	0%,
+	60%,
+	100% {
+		opacity: 0.45;
+		transform: none;
+	}
+	30% {
+		opacity: 1;
+		transform: translateY(-2.5px);
 	}
 }
 .row.unread .dot,
@@ -181,7 +204,7 @@
 	font-weight: 600;
 }
 
-/* A tab's color goes on its name, unread dot and spinner. The waiting dot stays orange. The
+/* A tab's color goes on its name, unread dot and working dots. The waiting dot stays orange. The
    name is mixed with the text color so it reads on light and dark themes. */
 .row.tint .label {
 	color: color-mix(in srgb, var(--tint) 80%, var(--t1));
@@ -190,8 +213,35 @@
 	background: var(--tint);
 }
 .row.tint.working .dot {
-	border-color: color-mix(in srgb, var(--tint) 30%, transparent);
-	border-top-color: var(--tint);
+	color: var(--tint);
+}
+/* A light passes over the name while it works, as in Tern's own list. */
+.row.working .label {
+	--lit: var(--t1);
+	--dim: light-dark(rgb(from var(--t1) r g b/60%), var(--t3));
+	color: transparent;
+	background: linear-gradient(90deg, var(--dim) 0%, var(--dim) 35%, var(--lit) 50%, var(--dim) 65%, var(--dim) 100%);
+	background-size: 200% 100%;
+	background-position: 130% 0;
+	-webkit-background-clip: text;
+	background-clip: text;
+	animation: chat-shimmer 2.4s linear infinite;
+}
+.row.working:is(:hover, .active) .label {
+	--dim: light-dark(rgb(from var(--t1) r g b/72%), var(--t2));
+}
+.row.working.tint .label {
+	--lit: color-mix(in srgb, var(--tint) 25%, var(--t1));
+	--dim: color-mix(in srgb, var(--tint) 80%, var(--t1));
+}
+@keyframes chat-shimmer {
+	0% {
+		background-position: 130% 0;
+	}
+	50%,
+	100% {
+		background-position: -30% 0;
+	}
 }
 .c-red { --tint: #ef4444; }
 .c-orange { --tint: #f97316; }

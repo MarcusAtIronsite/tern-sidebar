@@ -152,7 +152,7 @@ local function shape_of(model: Model): string
 	return table.concat(parts, ",")
 end
 
--- A working chat shows only its spinner; an unread mark waits until it stops.
+-- A working chat shows only its moving dots; an unread mark waits until it stops.
 local function shows_unread(t: Tab): boolean
 	return t.unread and t.state ~= "working"
 end
@@ -269,6 +269,9 @@ local function build(ui, model: Model)
 			ui.bind(key, "drop") -- splits land on a row, tabs between rows
 			ui.attr(key, "data-drop-accept", "tern-pane:")
 			add(ui, "dot:" .. t.id, key, "span", "dot")
+			for i = 1, 3 do -- seen while it works
+				add(ui, "dot" .. i .. ":" .. t.id, "dot:" .. t.id, "i")
+			end
 			add(ui, "label:" .. t.id, key, "span", "label")
 			add(ui, "df:" .. t.id, key, "span")
 			ui.attr("df:" .. t.id, "role", "button")

@@ -2,14 +2,14 @@
 
 A [Tern](https://stencil.so/tern) plugin that replaces Tern's list of tabs in the sidebar with its own, grouped by session.
 
-- Spinner: working
+- Three moving dots, and a light passing over the name: working
 - Blue dot: something finished there that you haven't looked at, or you marked it unread. It shows once the chat stops working.
 - Orange dot: an agent is waiting on you
 - Pencil: you typed a message there and haven't sent it. It is hidden in the tab you are in, and while you hover (the card says "Unsent draft"). A sleeping chat keeps the pencil it had. Only Tern's own chats have it, not `claude` in a plain terminal.
 - Pull request icon: the PR this chat is about, in Linear's icons and colors (draft, open, closed, merged). A red dot on it means a check failed or changes were requested, a yellow one that checks are running, a green one that it is approved and can be merged. It opens up to its number under the pointer. Click it to open the PR. See [Pull requests and tickets](#pull-requests-and-tickets).
 - Linear logo: the chat's ticket. It opens up to the ticket's number under the pointer. Click it to open the ticket in Linear.
 - Diff, while you hover a tab with a PR: opens the PR's diff in Linear, in a split next to the chat.
-- A tab's color goes on its name, blue dot and spinner
+- A tab's color goes on its name, blue dot and working dots
 - Click a row to go to its tab, or a session's name to fold it. A folded session keeps its dot if something inside is unread.
 - Drag a tab to reorder it, or into another session. Dropping it on a session's name puts it first there.
 - Drag a split onto a tab to join it, or onto a session's name to give it its own tab there.
