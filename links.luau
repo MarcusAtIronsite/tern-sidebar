@@ -1,0 +1,396 @@
+-- Which pull request and ticket each chat is about, and how the pull request is doing.
+-- Links are kept by pane id. A chat's branch is read with git, and GitHub is asked through `gh`.
+
+local LINEAR = "https://linear.app/ironsite/issue/"
+local TEAM = "SW" -- the ticket prefix, in upper case
+
+local GIT_S = 5
+local GITHUB_S = 60
+local STALE_S = 15 -- a hover asks again after this
+local BUSY_S = 12 -- a chat that worked this recently may be the one that switched the branch
+
+-- kind: "manual" (set by hand), "branch" (it switched the shared checkout to it), "worktree",
+-- or "title" (its name has a ticket). kind "manual" with nothing else means no link at all.
+type Link = { kind: string, repo: string?, branch: string?, oid: string?, ticket: string?, pr: number? }
+type Repo = { repo: string?, top: string, main: boolean, branch: string?, oid: string }
+
+local links: { [string]: Link } = tern.kv.get("links") or {}
+local repos: { [string]: Repo } = {} -- by folder
+local last_branch: { [string]: string } = {} -- of each shared checkout
+local busy_at: { [string]: number } = {}
+local found: { [string]: any } = {} -- a request's key → its pull request, or false
+local asked = "" -- the requests of the last answer
+local git_at, github_at = 0, 0
+local git_busy, github_busy = false, false
+
+local M = {}
+
+local function same(a: Link?, b: Link): boolean
+	return a ~= nil and a.kind == b.kind and a.repo == b.repo and a.branch == b.branch
+		and a.oid == b.oid and a.ticket == b.ticket and a.pr == b.pr
+end
+
+local function set(pane: string, link: Link?)
+	if link and same(links[pane], link) then
+		return
+	end
+	links[pane] = link
+	tern.kv.set("links", links)
+end
+
+local function ticket_in(text: string?): string?
+	local n = string.match(" " .. string.upper(text or ""), "%W" .. TEAM .. "%-(%d+)")
+	return if n then TEAM .. "-" .. n else nil
+end
+
+-- A worktree's folder is often named after its ticket, like ironsite-sw5841.
+local function ticket_of_folder(path: string): string?
+	local name = string.upper(string.match(path, "([^/]+)/*$") or "")
+	local n = string.match(name, "%W" .. TEAM .. "%-?(%d%d+)")
+	return if n then TEAM .. "-" .. n else nil
+end
+
+local function own_branch(branch: string?): boolean
+	return branch ~= nil and branch ~= "main" and branch ~= "master" and branch ~= "develop"
+end
+
+-- Works out a chat's link from where it is, then from its name; otherwise it keeps the one it has.
+local function detect(pane: string, cwd: string, title: string)
+	local old = links[pane]
+	if old and old.kind == "manual" then
+		return
+	end
+	local at = repos[cwd]
+	if at and not at.main then
+		local ticket = ticket_of_folder(at.top)
+		if own_branch(at.branch) then
+			set(pane, { kind = "worktree", repo = at.repo, branch = at.branch, ticket = ticket_in(at.branch) or ticket })
+			return
+		elseif not at.branch then
+			set(pane, { kind = "worktree", repo = at.repo, oid = if ticket then nil else at.oid, ticket = ticket })
+			return
+		end
+	end
+	if old and old.kind == "branch" then
+		return
+	end
+	local ticket = ticket_in(title)
+	if ticket and at then
+		set(pane, { kind = "title", repo = at.repo, ticket = ticket })
+	end
+end
+
+-- The shared checkout's branch says nothing about the chats in it, except to the one that
+-- was working when it changed.
+local function branch_changed(top: string, at: Repo, chats)
+	local worked = nil
+	for _, chat in chats do
+		local there = repos[chat.cwd]
+		if there and there.top == top and os.time() - (busy_at[chat.pane] or 0) <= BUSY_S then
+			if worked then
+				return -- two could have done it
+			end
+			worked = chat.pane
+		end
+	end
+	if worked and not (links[worked] and links[worked].kind == "manual") then
+		set(worked, { kind = "branch", repo = at.repo, branch = at.branch, ticket = ticket_in(at.branch) })
+	end
+end
+
+local GIT = [[for d in "$@"; do
+	r=$(/usr/bin/git -C "$d" rev-parse --path-format=absolute --show-toplevel --git-dir --git-common-dir HEAD --abbrev-ref HEAD 2>/dev/null) || continue
+	u=$(/usr/bin/git -C "$d" config --get remote.origin.url)
+	printf '%s\n%s\n%s\n\n' "$d" "$r" "$u"
+done]]
+
+local function read_git(chats)
+	local command, seen = { "/bin/sh", "-c", GIT, "git" }, {}
+	for _, chat in chats do
+		if chat.cwd ~= "" and not seen[chat.cwd] then
+			seen[chat.cwd] = true
+			table.insert(command, chat.cwd)
+		end
+	end
+	if #command == 4 then
+		return
+	end
+	git_busy = true
+	tern.process.run(command, { timeout_ms = 10000 }, function(result)
+		git_busy = false
+		local now = {}
+		for block in string.gmatch(result.stdout or "", "(.-)\n\n") do
+			local dir, top, git, common, oid, branch, url = string.match(
+				block, "^\n*([^\n]+)\n([^\n]+)\n([^\n]+)\n([^\n]+)\n([^\n]+)\n([^\n]+)\n?([^\n]*)"
+			)
+			if dir then
+				local repo = string.match(url, "github%.com[:/]+([%w%-_.]+/[%w%-_.]+)")
+				now[dir] = {
+					repo = if repo then string.gsub(repo, "%.git$", "") else nil,
+					top = top, main = git == common, oid = oid,
+					branch = if branch == "HEAD" then nil else branch,
+				}
+			end
+		end
+		repos = now
+		local checked = {}
+		for _, at in now do
+			if at.main and not checked[at.top] then
+				checked[at.top] = true
+				local before, branch = last_branch[at.top], at.branch or ""
+				last_branch[at.top] = branch
+				if before and before ~= branch and own_branch(at.branch) then
+					branch_changed(at.top, at, chats)
+				end
+			end
+		end
+	end)
+end
+
+-- What to ask GitHub for a link: a key, and the query for it.
+local function request(link: Link): (string?, string?)
+	local owner, name = string.match(link.repo or "", "^([^/]+)/(.+)$")
+	if not owner then
+		return nil, nil
+	end
+	local q = tern.json.encode
+	local repo = "repository(owner:" .. q(owner) .. ",name:" .. q(name) .. ")"
+	if link.pr then
+		return "pr " .. link.repo .. " " .. link.pr, repo .. "{pullRequest(number:" .. link.pr .. "){...P}}"
+	elseif link.branch then
+		return "branch " .. link.repo .. " " .. link.branch, repo .. "{pullRequests(headRefName:" .. q(link.branch)
+			.. ",first:5,orderBy:{field:CREATED_AT,direction:DESC}){nodes{...P}}}"
+	elseif link.ticket then
+		return "ticket " .. link.repo .. " " .. link.ticket, "search(type:ISSUE,first:10,query:"
+			.. q("repo:" .. link.repo .. " is:pr " .. link.ticket) .. "){nodes{...P}}"
+	elseif link.oid then
+		return "commit " .. link.repo .. " " .. link.oid, repo .. "{object(oid:" .. q(link.oid)
+			.. "){...on Commit{associatedPullRequests(first:5){nodes{...P}}}}}"
+	end
+	return nil, nil
+end
+
+local FIELDS = [[fragment P on PullRequest{number title url state isDraft isInMergeQueue reviewDecision headRefName headRefOid
+latestOpinionatedReviews(first:20){nodes{state}}
+commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:1){
+checkRunCountsByState{state count} statusContextCountsByState{state count}}}}}}}]]
+
+local FAILED = { FAILURE = true, ERROR = true, TIMED_OUT = true, STARTUP_FAILURE = true, ACTION_REQUIRED = true }
+
+local function is_map(value): boolean
+	return type(value) == "table"
+end
+
+-- reviewDecision is empty in a repo that doesn't require reviews, so then read them.
+local function review_of(p): string?
+	if type(p.reviewDecision) == "string" then
+		return p.reviewDecision
+	end
+	local decision = nil
+	for _, review in if is_map(p.latestOpinionatedReviews) then p.latestOpinionatedReviews.nodes else {} do
+		if review.state == "CHANGES_REQUESTED" then
+			return review.state
+		elseif review.state == "APPROVED" then
+			decision = review.state
+		end
+	end
+	return decision
+end
+
+local function summary(p)
+	local state = if p.state == "MERGED" then "merged"
+		elseif p.state == "CLOSED" then "closed"
+		elseif p.isInMergeQueue == true then "merging"
+		elseif p.isDraft == true then "draft"
+		else "open"
+	local parts = { string.upper(string.sub(state, 1, 1)) .. string.sub(state, 2) }
+	local badge = ""
+	if state ~= "merged" and state ~= "closed" then
+		local commit = is_map(p.commits) and p.commits.nodes[1]
+		local rollup = commit and commit.commit.statusCheckRollup
+		local checks = if is_map(rollup) then rollup.state else nil
+		if checks == "FAILURE" or checks == "ERROR" then
+			badge = "bad"
+			local failed = 0
+			for _, list in { rollup.contexts.checkRunCountsByState, rollup.contexts.statusContextCountsByState } do
+				if is_map(list) then
+					for _, c in list do
+						failed += if FAILED[c.state] then c.count else 0
+					end
+				end
+			end
+			table.insert(parts, if failed == 0 then "Checks failed" else failed .. (if failed == 1 then " check failed" else " checks failed"))
+		elseif checks == "PENDING" or checks == "EXPECTED" then
+			badge = "busy"
+			table.insert(parts, "Checks running")
+		elseif checks == "SUCCESS" then
+			table.insert(parts, "Checks passed")
+		end
+		local review = review_of(p)
+		if review == "CHANGES_REQUESTED" then
+			badge = "bad"
+			table.insert(parts, "Changes requested")
+		elseif review == "APPROVED" then
+			if state == "open" and badge == "" then
+				badge = "ready"
+			end
+			table.insert(parts, "Approved")
+		elseif review == "REVIEW_REQUIRED" then
+			table.insert(parts, "Needs review")
+		end
+	end
+	return {
+		number = p.number, title = p.title, url = p.url, state = state, badge = badge,
+		line = table.concat(parts, " · "), ticket = ticket_in(p.title) or ticket_in(p.headRefName),
+	}
+end
+
+-- The one to show of those that match: an open one before a closed one, then the newest.
+local function pick(link: Link, answer)
+	local list = answer.nodes
+	if is_map(answer.pullRequest) then
+		list = { answer.pullRequest }
+	elseif is_map(answer.pullRequests) then
+		list = answer.pullRequests.nodes
+	elseif is_map(answer.object) and is_map(answer.object.associatedPullRequests) then
+		list = answer.object.associatedPullRequests.nodes
+	end
+	local best, best_rank = nil, -1
+	for _, p in if is_map(list) then list else {} do
+		local fits = link.pr or link.branch
+			or (link.ticket and (ticket_in(p.title) == link.ticket or ticket_in(p.headRefName) == link.ticket))
+			or (link.oid and p.headRefOid == link.oid)
+		if fits and p.number then
+			local rank = p.number + (if p.state == "OPEN" then 2e9 elseif p.state == "MERGED" then 1e9 else 0)
+			if rank > best_rank then
+				best, best_rank = p, rank
+			end
+		end
+	end
+	return if best then summary(best) else false
+end
+
+local GH = 'PATH="/opt/homebrew/bin:/usr/local/bin:$PATH" exec gh api graphql -f query="$1"'
+
+local function read_github(wanted, refresh)
+	local parts, keys = {}, {}
+	for key, item in wanted do
+		table.insert(keys, key)
+		table.insert(parts, "q" .. #keys .. ":" .. item.query)
+	end
+	github_busy = true
+	github_at = os.time()
+	local query = "query{" .. table.concat(parts, "\n") .. "}\n" .. FIELDS
+	tern.process.run({ "/bin/sh", "-c", GH, "gh", query }, { timeout_ms = 20000 }, function(result, later)
+		github_busy = false
+		-- One bad part (a deleted repo, say) still answers the others.
+		local ok, answer = pcall(tern.json.decode, result.stdout)
+		if not ok or not is_map(answer) or not is_map(answer.data) then
+			print("GitHub didn't answer", result.status, string.sub(result.stderr or "", 1, 200))
+			return
+		end
+		for i, key in keys do
+			local part = answer.data["q" .. i]
+			if is_map(part) then
+				local fine, pr = pcall(pick, wanted[key].link, part)
+				if fine then
+					found[key] = pr
+				else
+					print("couldn't read a pull request", pr)
+				end
+			end
+		end
+		if later then
+			refresh(later)
+		end
+	end)
+end
+
+-- Called on every refresh with the chats there are: { pane, cwd, title, busy }.
+function M.update(chats, refresh)
+	local now = os.time()
+	for _, chat in chats do
+		if chat.busy then
+			busy_at[chat.pane] = now
+		end
+		detect(chat.pane, chat.cwd, chat.title)
+	end
+	if not git_busy and now - git_at >= GIT_S then
+		git_at = now
+		read_git(chats)
+	end
+	local wanted, keys = {}, {}
+	for _, chat in chats do
+		local link = links[chat.pane]
+		if link then
+			local key, query = request(link)
+			if key and not wanted[key] then
+				wanted[key] = { query = query, link = link }
+				table.insert(keys, key)
+			end
+		end
+	end
+	table.sort(keys)
+	local all = table.concat(keys, "\n")
+	if #keys > 0 and not github_busy and (all ~= asked or now - github_at >= GITHUB_S) then
+		asked = all
+		read_github(wanted, refresh)
+	end
+end
+
+-- The next update asks GitHub again, unless it just did.
+function M.freshen()
+	if os.time() - github_at >= STALE_S then
+		github_at = 0
+	end
+end
+
+function M.get(pane: number): (any, string?)
+	local link = links[tostring(pane)]
+	if not link then
+		return nil, nil
+	end
+	local key = request(link)
+	local pr = key and found[key] or nil
+	return pr, link.ticket or (pr and pr.ticket) or nil
+end
+
+function M.ticket_url(ticket: string): string
+	return LINEAR .. ticket
+end
+
+-- What was typed for a link: a URL, a PR number, a ticket, "none", or nothing for automatic.
+-- Returns why it can't be used, if it can't.
+function M.link(pane: number, cwd: string, text: string): string?
+	local key = tostring(pane)
+	text = string.match(text, "^%s*(.-)%s*$") or ""
+	local repo, number = string.match(text, "github%.com/([%w%-_.]+/[%w%-_.]+)/pull/(%d+)")
+	local here = repos[cwd] and repos[cwd].repo
+	number = number or string.match(text, "^#?(%d+)$")
+	if text == "" then
+		set(key, nil)
+	elseif string.lower(text) == "none" then
+		set(key, { kind = "manual" })
+	elseif number then
+		if not (repo or here) then
+			return "This chat isn't in a GitHub repo, so paste the PR's full link"
+		end
+		set(key, { kind = "manual", repo = repo or here, pr = tonumber(number) })
+	elseif ticket_in(text) then
+		set(key, { kind = "manual", repo = here, ticket = ticket_in(text) })
+	else
+		return "Use a PR link or number, or a ticket like " .. TEAM .. "-1234"
+	end
+	return nil
+end
+
+-- What the prompt starts with.
+function M.typed(pane: number): string
+	local link = links[tostring(pane)]
+	if not link or link.kind ~= "manual" then
+		return ""
+	end
+	return if link.pr then "https://github.com/" .. link.repo .. "/pull/" .. link.pr else link.ticket or "none"
+end
+
+return M

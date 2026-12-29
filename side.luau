@@ -3,6 +3,7 @@
 type Tab = {
 	id: string, label: string, color: string, state: string, path: string, keys: string,
 	running: boolean, unread: boolean, active: boolean, draft: boolean,
+	chat: boolean, ticket: string, pr: { number: number, title: string, state: string, badge: string, line: string }?,
 }
 type Group = { id: string, name: string, locked: boolean, collapsed: boolean, tabs: { Tab } }
 type Model = { groups: { Group }, usage: { id: string, cpu: string, memory: string, path: string? }? }
@@ -15,6 +16,35 @@ local tabs: { [string]: { tab: Tab, group: Group, index: number } } = {} -- by r
 local heads: { [string]: Group } = {} -- by header key
 local shape = ""
 local usage: any = nil
+
+-- Drawn after Linear's pull request icons, on a 14 by 14 grid. "merging" (in the merge queue)
+-- is a guess: the open one in the merged one's color.
+local function pr_svg(body: string): string
+	return '<svg viewBox="0 0 14 14" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">'
+		.. body .. "</svg>"
+end
+local CURVE = '<path d="M6.9 2.5H9.5a2 2 0 0 1 2 2V'
+local START = '<circle cx="2.5" cy="2.5" r="1.7"/><path d="M2.5 4.4V13.2"/>'
+local OPEN = pr_svg(START .. CURVE .. '9.6"/><circle cx="11.5" cy="11.5" r="1.7"/>')
+local PR_ICONS = {
+	open = OPEN,
+	merging = OPEN,
+	draft = pr_svg(START .. CURVE .. '6.8"/><path d="M8.5 9.8L6.9 11.5L8.5 13.2M11.6 9.8L13.2 11.5L11.6 13.2"/>'),
+	closed = pr_svg('<path d="M.9 .9L4.1 4.1M4.1 .9L.9 4.1M2.5 7.3V13.2"/>' .. CURVE .. '9.6"/><circle cx="11.5" cy="11.5" r="1.7"/>'),
+	merged = pr_svg('<circle cx="2.5" cy="2.5" r="1.7" fill="currentColor"/><path d="M2.5 4.4V13.2"/>' .. CURVE
+		.. '9.6"/><circle cx="11.5" cy="11.5" r="1.7" fill="currentColor"/>'),
+}
+-- Linear's logo, from simple-icons.
+local LINEAR = '<svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor"><path d="M2.886 4.18A11.982 11.982 0 0 1 11.99 0C18.624 0 24 5.376 24 12.009c0 3.64-1.62 6.903-4.18 9.105L2.887 4.18ZM1.817 5.626l16.556 16.556c-.524.33-1.075.62-1.65.866L.951 7.277c.247-.575.537-1.126.866-1.65ZM.322 9.163l14.515 14.515c-.71.172-1.443.282-2.195.322L0 11.358a12 12 0 0 1 .322-2.195Zm-.17 4.862 9.823 9.824a12.02 12.02 0 0 1-9.824-9.824Z"/></svg>'
+
+local drawn: { [string]: string } = {} -- the icon each node has
+
+local function draw_pr(ui, key: string, state: string)
+	if drawn[key] ~= state then
+		drawn[key] = state
+		ui.svg(key, PR_ICONS[state])
+	end
+end
 
 local TIP_MS = 350
 local over: string? = nil -- the row key under the pointer
@@ -55,6 +85,15 @@ local function fill_tip(ui)
 	local path = if mine and mine.path then mine.path else t.path
 	ui.text("tip:path", path)
 	ui.classes("tip:path", if path == "" then "gone" else "tip-path")
+	ui.classes("tip:pr", if t.pr then "tip-pr s-" .. t.pr.state else "gone")
+	ui.classes("tip:line", if t.pr then "tip-line" else "gone")
+	if t.pr then
+		draw_pr(ui, "tip:pr:i", t.pr.state)
+		ui.text("tip:pr:v", "#" .. t.pr.number .. " " .. t.pr.title)
+		ui.text("tip:line", t.pr.line)
+	end
+	ui.text("tip:ticket", t.ticket)
+	ui.classes("tip:ticket", if t.ticket == "" then "gone" else "tip-line")
 	ui.classes("tip:draft", if t.draft then "tip-draft" else "gone")
 	for name, value in { cpu = if mine then mine.cpu else "–", ram = if mine then mine.memory else "–" } do
 		ui.text("tip:" .. name .. ":v", value)
@@ -68,11 +107,14 @@ local function show_tip(ui, key: string)
 		return
 	end
 	tip_open = true
+	drawn["tip:pr:i"] = nil
 	ui.el("tip", "", "div")
 	ui.classes("tip", "tip")
 	ui.attr("tip", "role", "tooltip")
 	for _, part in { { "tip:top", "tip", "div", "tip-top" }, { "tip:name", "tip:top", "span", "tip-name" },
 		{ "tip:keys", "tip:top", "span", "tip-keys" }, { "tip:path", "tip", "div", "tip-path" },
+		{ "tip:pr", "tip", "div", "gone" }, { "tip:pr:i", "tip:pr", "span", "tip-pr-i" }, { "tip:pr:v", "tip:pr", "span", "tip-pr-v" },
+		{ "tip:line", "tip", "div", "gone" }, { "tip:ticket", "tip", "div", "gone" },
 		{ "tip:draft", "tip", "div", "gone" }, { "tip:draft:i", "tip:draft", "span", "tip-pen" }, { "tip:draft:v", "tip:draft", "span", "" },
 		{ "tip:use", "tip", "div", "tip-use" }, { "tip:cpu", "tip:use", "span", "tip-fig" }, { "tip:ram", "tip:use", "span", "tip-fig" },
 		{ "tip:cpu:i", "tip:cpu", "span", "tip-ico" }, { "tip:cpu:v", "tip:cpu", "span", "tip-v" },
@@ -141,6 +183,14 @@ local function fill(ui, model: Model)
 					.. (if t.color ~= "" then " tint c-" .. t.color else "")
 			)
 			ui.text("label:" .. t.id, t.label)
+			set_classes(ui, "tk:" .. t.id, if t.ticket ~= "" then "tk on" else "tk")
+			ui.text("tkn:" .. t.id, "#" .. (string.match(t.ticket, "%d+$") or ""))
+			ui.attr("tk:" .. t.id, "aria-label", "Open ticket " .. t.ticket)
+			set_classes(ui, "pr:" .. t.id, if t.pr then "pr on s-" .. t.pr.state .. " b-" .. t.pr.badge else "pr")
+			if t.pr then
+				draw_pr(ui, "pri:" .. t.id, t.pr.state)
+				ui.attr("pr:" .. t.id, "aria-label", "Open pull request " .. t.pr.number .. ", " .. t.pr.line)
+			end
 			set_classes(ui, "draft:" .. t.id, if t.draft then "draft on" else "draft")
 			ui.attr(key, "aria-label", t.label .. (if t.state == "working" then ", working" elseif t.unread then ", unread" else "")
 				.. (if t.draft then ", unsent draft" else ""))
@@ -166,6 +216,7 @@ local function build(ui, model: Model)
 	hide_tip(ui)
 	hide_colors(ui)
 	classes_of = {}
+	drawn = {}
 	if shape ~= "" then
 		ui.remove("root")
 	end
@@ -209,6 +260,15 @@ local function build(ui, model: Model)
 			ui.attr(key, "data-drop-accept", "tern-pane:")
 			add(ui, "dot:" .. t.id, key, "span", "dot")
 			add(ui, "label:" .. t.id, key, "span", "label")
+			add(ui, "tk:" .. t.id, key, "span")
+			ui.attr("tk:" .. t.id, "role", "button")
+			add(ui, "tkh:" .. t.id, "tk:" .. t.id, "span", "tk-logo")
+			ui.svg("tkh:" .. t.id, LINEAR)
+			add(ui, "tkn:" .. t.id, "tk:" .. t.id, "span", "tk-name")
+			add(ui, "pr:" .. t.id, key, "span")
+			ui.attr("pr:" .. t.id, "role", "button")
+			add(ui, "pri:" .. t.id, "pr:" .. t.id, "span", "pr-i")
+			add(ui, "prb:" .. t.id, "pr:" .. t.id, "span", "pr-b")
 			add(ui, "draft:" .. t.id, key, "span")
 			ui.icon("draft:" .. t.id, "pen")
 			add(ui, "close:" .. t.id, key, "span", "act close")
@@ -235,9 +295,22 @@ local function lock_row(g: Group)
 end
 
 local function tab_menu(ui, key: string, row)
-	ui.menu(key, {
+	local t = row.tab
+	local items: { any } = {
 		if row.tab.unread then { id = "read", label = "Mark as read" } else { id = "unread", label = "Mark as unread" },
 		"-",
+	}
+	if t.pr then
+		table.insert(items, { id = "pr", label = "Open PR #" .. t.pr.number })
+	end
+	if t.ticket ~= "" then
+		table.insert(items, { id = "ticket", label = "Open " .. t.ticket })
+	end
+	if t.chat then
+		table.insert(items, { id = "link", label = "Link PR or ticket…" })
+		table.insert(items, "-")
+	end
+	for _, item in {
 		{ id = "rename", label = "Rename tab…" },
 		{ id = "colors", label = "Color…" },
 		{ id = "move", label = "Move…" },
@@ -246,7 +319,10 @@ local function tab_menu(ui, key: string, row)
 		lock_row(row.group),
 		"-",
 		{ id = "ask-close", label = "Close tab", destructive = true, disabled = row.group.locked },
-	}, menu_at)
+	} :: { any } do
+		table.insert(items, item)
+	end
+	ui.menu(key, items, menu_at)
 end
 
 -- Tern's menus only take text, so the colors get a small menu of their own, with dots.
@@ -377,6 +453,10 @@ local function tab_event(ui, ev, row)
 	elseif ev.ev == "click" then
 		if ev.target == "close:" .. id then
 			ask_close(ui, ev.key, row)
+		elseif row.tab.ticket ~= "" and (ev.target == "tk:" .. id or ev.target == "tkh:" .. id or ev.target == "tkn:" .. id) then
+			ui.send(ev.key, "ticket", id)
+		elseif row.tab.pr and (ev.target == "pr:" .. id or ev.target == "pri:" .. id or ev.target == "prb:" .. id) then
+			ui.send(ev.key, "pr", id)
 		else
 			ui.send(ev.key, "open", id)
 		end

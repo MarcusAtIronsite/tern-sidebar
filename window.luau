@@ -1,6 +1,8 @@
 -- The window half: works out what the panel shows, and acts on its clicks.
 -- side.luau only draws the model it is given.
 
+local links = require("./links")
+
 local MOUNT = "chats"
 local POLL_MS = 1000
 
@@ -104,6 +106,22 @@ local function read_drafts(cx, panes)
 	end
 end
 
+local refresh -- below
+
+-- The split a tab's link belongs to: the one in front if it is a chat, else its first chat.
+local function chat_of(tab, panes)
+	local first = nil
+	for _, p in panes do
+		if p.tab == tab.id and p.kind == "agent" then
+			if p.pane == tab.pane then
+				return p
+			end
+			first = first or p
+		end
+	end
+	return first
+end
+
 local function build(cx)
 	local agent: { [number]: string } = {}
 	for _, a in cx.agents:list() do
@@ -131,6 +149,17 @@ local function build(cx)
 		end
 	end
 
+	local chats = {}
+	for _, p in panes do
+		if p.kind == "agent" then
+			table.insert(chats, {
+				pane = tostring(p.pane), cwd = p.cwd or "", title = p.title or "",
+				busy = agent[p.pane] == "working" or p.busy == true,
+			})
+		end
+	end
+	links.update(chats, refresh)
+
 	local focused = cx.session:focused()
 	local groups, by_id = {}, {}
 	for _, s in cx.sessions:list() do
@@ -148,6 +177,11 @@ local function build(cx)
 		local group = by_id[tab.session]
 		if group then
 			local t = info[tab.id] or { alert = false, state = "", running = false, draft = false }
+			local chat = chat_of(tab, panes)
+			local pr, ticket = nil, nil
+			if chat then
+				pr, ticket = links.get(chat.pane)
+			end
 			table.insert(group.tabs, {
 				id = tostring(tab.id),
 				label = label_of(tab),
@@ -159,13 +193,16 @@ local function build(cx)
 				unread = t.alert or marked[tostring(tab.id)] == true,
 				active = tab.pane == focused,
 				draft = t.draft and tab.pane ~= focused, -- not while you are typing it
+				chat = chat ~= nil,
+				pr = if pr then { number = pr.number, title = pr.title, state = pr.state, badge = pr.badge, line = pr.line } else nil,
+				ticket = ticket or "",
 			})
 		end
 	end
 	return { groups = groups, usage = usage }
 end
 
-local function refresh(cx)
+function refresh(cx)
 	local model = build(cx)
 	local encoded = tern.json.encode(model)
 	if encoded ~= last_model then
@@ -288,6 +325,7 @@ local function hover(cx, tab)
 	hovered = tab.id
 	hover_run += 1
 	usage = nil
+	links.freshen()
 	measure(cx, tab.id, hover_run)
 end
 
@@ -390,6 +428,49 @@ local function rename_tab(cx, tab)
 		end)
 end
 
+local function open_url(url: string)
+	tern.process.run({ "/usr/bin/open", url }, { timeout_ms = 5000 }, function() end)
+end
+
+local function open_pr(cx, tab)
+	local chat = chat_of(tab, cx.session:panes())
+	local pr = chat and links.get(chat.pane)
+	if pr then
+		open_url(pr.url)
+	end
+end
+
+local function open_ticket(cx, tab)
+	local chat = chat_of(tab, cx.session:panes())
+	if chat then
+		local _, ticket = links.get(chat.pane)
+		if ticket then
+			open_url(links.ticket_url(ticket))
+		end
+	end
+end
+
+local function link_tab(cx, tab)
+	local chat = chat_of(tab, cx.session:panes())
+	if not chat then
+		return
+	end
+	cx:prompt({
+		value = links.typed(chat.pane),
+		placeholder = "PR link or number, or ticket like SW-1234 (empty: automatic, none: no link)",
+		icon = "link",
+		action = "link",
+	}):next(function(answer, _err, later)
+		if answer and later then
+			local why = links.link(chat.pane, chat.cwd or "", answer)
+			if why then
+				later:toast("error", "Couldn't link that", why)
+			end
+			refresh(later)
+		end
+	end)
+end
+
 local function rename_session(cx, session)
 	cx:prompt({ value = session.name, placeholder = "Session name", icon = "edit", action = "rename" })
 		:next(function(answer, _err, later)
@@ -487,6 +568,9 @@ local on_tab = {
 	end,
 	read = mark_read,
 	rename = rename_tab,
+	pr = open_pr,
+	ticket = open_ticket,
+	link = link_tab,
 	close = close_tab,
 	hover = hover,
 	unhover = unhover,
