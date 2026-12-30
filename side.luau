@@ -1,9 +1,11 @@
 -- The panel itself: draws the model from window.luau, one row per tab, and its menus.
 
+type Pr = { number: number, title: string, url: string, state: string, badge: string, line: string, ticket: string? }
+type Ticket = { id: string, title: string }
 type Tab = {
 	id: string, label: string, color: string, state: string, path: string, keys: string,
 	running: boolean, unread: boolean, active: boolean, draft: boolean, asleep: boolean,
-	chat: boolean, ticket: string, ticket_title: string, pr: { number: number, title: string, state: string, badge: string, line: string }?,
+	chat: boolean, prs: { Pr }, tickets: { Ticket }, -- the main ones first
 }
 type Group = { id: string, name: string, locked: boolean, collapsed: boolean, tabs: { Tab } }
 type Model = { groups: { Group }, back: string, forward: string, usage: { id: string, cpu: string, memory: string, path: string? }? }
@@ -78,6 +80,15 @@ local function hide_tip(ui)
 	end
 end
 
+local function named(ticket: Ticket): string
+	return ticket.id .. (if ticket.title ~= "" then " " .. ticket.title else "")
+end
+
+-- The card only has room for the first of several.
+local function more(list: { any }): string
+	return if #list > 1 then "1 of " .. #list .. ": " else ""
+end
+
 local function fill_tip(ui)
 	local row = over and tabs[over]
 	if not tip_open or not row then
@@ -91,15 +102,16 @@ local function fill_tip(ui)
 	local path = if mine and mine.path then mine.path else t.path
 	ui.text("tip:path", path)
 	ui.classes("tip:path", if path == "" then "gone" else "tip-path")
-	ui.classes("tip:pr", if t.pr then "tip-pr s-" .. t.pr.state else "gone")
-	ui.classes("tip:line", if t.pr and t.pr.line ~= "" then "tip-line" else "gone")
-	if t.pr then
-		draw_pr(ui, "tip:pr:i", t.pr.state)
-		ui.text("tip:pr:v", "#" .. t.pr.number .. " " .. t.pr.title)
-		ui.text("tip:line", t.pr.line)
+	local pr, ticket = t.prs[1], t.tickets[1]
+	ui.classes("tip:pr", if pr then "tip-pr s-" .. pr.state else "gone")
+	ui.classes("tip:line", if pr and pr.line ~= "" then "tip-line" else "gone")
+	if pr then
+		draw_pr(ui, "tip:pr:i", pr.state)
+		ui.text("tip:pr:v", more(t.prs) .. "#" .. pr.number .. " " .. pr.title)
+		ui.text("tip:line", pr.line)
 	end
-	ui.text("tip:ticket:v", t.ticket .. (if t.ticket_title ~= "" then " " .. t.ticket_title else ""))
-	ui.classes("tip:ticket", if t.ticket == "" then "gone" else "tip-pr")
+	ui.text("tip:ticket:v", if ticket then more(t.tickets) .. named(ticket) else "")
+	ui.classes("tip:ticket", if ticket then "tip-pr" else "gone")
 	ui.classes("tip:draft", if t.draft then "tip-draft" else "gone")
 	ui.classes("tip:sleep", if t.asleep then "tip-draft" else "gone")
 	for name, value in { cpu = if mine then mine.cpu else "–", ram = if mine then mine.memory else "–" } do
@@ -166,6 +178,18 @@ local function dot_classes(t: Tab): string
 		.. (if t.asleep then " asleep" else "")
 end
 
+-- The most pressing dot of a chat's pull requests.
+local function badge_of(prs: { Pr }): string
+	for _, badge in { "bad", "busy", "ready" } do
+		for _, pr in prs do
+			if pr.badge == badge then
+				return badge
+			end
+		end
+	end
+	return ""
+end
+
 -- Only sends classes that changed: Tern adds its own to a row while it is dragged.
 local shown = "" -- the tab in front, last time
 local classes_of: { [string]: string } = {}
@@ -216,14 +240,23 @@ local function fill(ui, model: Model)
 					.. (if t.color ~= "" then " tint c-" .. t.color else "")
 			)
 			ui.text("label:" .. t.id, t.label)
-			set_classes(ui, "tk:" .. t.id, if t.ticket ~= "" then "tk on" else "tk")
-			ui.text("tkn:" .. t.id, "#" .. (string.match(t.ticket, "%d+$") or ""))
-			ui.attr("tk:" .. t.id, "aria-label", (if t.pr then "Diff and ticket " else "Open ticket ") .. t.ticket)
-			set_classes(ui, "pr:" .. t.id, if t.pr then "pr on s-" .. t.pr.state .. " b-" .. t.pr.badge else "pr")
-			if t.pr then
-				draw_pr(ui, "pri:" .. t.id, t.pr.state)
-				ui.text("prn:" .. t.id, "#" .. t.pr.number)
-				ui.attr("pr:" .. t.id, "aria-label", "Open pull request " .. t.pr.number .. ", " .. t.pr.state .. (if t.pr.line ~= "" then ", " .. t.pr.line else ""))
+			local pr, ticket = t.prs[1], t.tickets[1]
+			set_classes(ui, "tk:" .. t.id, if ticket then "tk on" else "tk")
+			if ticket then
+				local many = #t.tickets > 1
+				ui.text("tkn:" .. t.id, if many then tostring(#t.tickets) else "#" .. string.match(ticket.id, "%d+$"))
+				ui.attr("tk:" .. t.id, "aria-label", if many then #t.tickets .. " tickets"
+					else (if pr then "Diff and ticket " else "Open ticket ") .. ticket.id)
+			end
+			ui.text("tkc:" .. t.id, if #t.tickets > 1 then tostring(#t.tickets) else "")
+			ui.text("prc:" .. t.id, if #t.prs > 1 then tostring(#t.prs) else "")
+			set_classes(ui, "pr:" .. t.id, if pr then "pr on s-" .. pr.state .. " b-" .. badge_of(t.prs) else "pr")
+			if pr then
+				local many = #t.prs > 1
+				draw_pr(ui, "pri:" .. t.id, pr.state)
+				ui.text("prn:" .. t.id, if many then tostring(#t.prs) else "#" .. pr.number)
+				ui.attr("pr:" .. t.id, "aria-label", if many then #t.prs .. " pull requests"
+					else "Open pull request " .. pr.number .. ", " .. pr.state .. (if pr.line ~= "" then ", " .. pr.line else ""))
 			end
 			set_classes(ui, "draft:" .. t.id, if t.draft then "draft on" else "draft")
 			ui.attr(key, "aria-label", t.label .. (if t.state == "working" then ", working" elseif t.unread then ", unread" else "")
@@ -311,11 +344,13 @@ local function build(ui, model: Model)
 			add(ui, "tkh:" .. t.id, "tk:" .. t.id, "span", "tk-logo")
 			ui.svg("tkh:" .. t.id, LINEAR)
 			add(ui, "tkn:" .. t.id, "tk:" .. t.id, "span", "tk-name")
+			add(ui, "tkc:" .. t.id, "tk:" .. t.id, "span", "count")
 			add(ui, "pr:" .. t.id, key, "span")
 			ui.attr("pr:" .. t.id, "role", "button")
 			add(ui, "pri:" .. t.id, "pr:" .. t.id, "span", "pr-i")
 			add(ui, "prn:" .. t.id, "pr:" .. t.id, "span", "pr-name")
 			add(ui, "prb:" .. t.id, "pr:" .. t.id, "span", "pr-b")
+			add(ui, "prc:" .. t.id, "pr:" .. t.id, "span", "count")
 			add(ui, "draft:" .. t.id, key, "span")
 			ui.icon("draft:" .. t.id, "pen")
 			add(ui, "close:" .. t.id, key, "span", "act close")
@@ -356,16 +391,54 @@ local function lock_row(g: Group)
 	return if g.locked then { id = "s:unlock", label = "Unlock session" } else { id = "s:lock", label = "Lock session" }
 end
 
-local function open_items(kind: string, what: string): { any }
+-- `which` names one of several; without it, it is the first.
+local function open_items(kind: string, what: string, which: string?): { any }
+	local arg = if which then " " .. which else ""
 	return {
-		{ id = kind .. "=tern", label = "Open " .. what .. " in Tern" },
-		{ id = kind .. "=browser", label = "Open " .. what .. " in browser" },
+		{ id = kind .. "=tern" .. arg, label = "Open " .. what .. " in Tern" },
+		{ id = kind .. "=browser" .. arg, label = "Open " .. what .. " in browser" },
 	}
 end
 
-local function add_diff(items: { any })
+local function add_diff(items: { any }, which: string?)
 	table.insert(items, "-")
-	table.move(open_items("diff", "diff"), 1, 2, #items + 1, items)
+	table.move(open_items("diff", "diff", which), 1, 2, #items + 1, items)
+end
+
+-- One item for each, which opens it in your browser; its submenu has the other ways. Without
+-- `ways` it has none, for lists that are a submenu already.
+local function pr_list(t: Tab, ways: boolean): { any }
+	local items = {}
+	for _, pr in t.prs do
+		local open = nil
+		if ways then
+			open = open_items("pr", "PR", pr.url)
+			add_diff(open, pr.url)
+		end
+		table.insert(items, {
+			id = "pr=browser " .. pr.url, label = "#" .. pr.number .. " " .. pr.title,
+			logo = PR_ICONS[pr.state], tone = "s-" .. pr.state, items = open,
+		})
+	end
+	return items
+end
+
+local function ticket_list(t: Tab, ways: boolean): { any }
+	local items = {}
+	for _, ticket in t.tickets do
+		local open = nil
+		if ways then
+			open = open_items("ticket", "ticket", ticket.id)
+			for _, pr in t.prs do
+				if pr.ticket == ticket.id then
+					add_diff(open, pr.url)
+					break
+				end
+			end
+		end
+		table.insert(items, { id = "ticket=browser " .. ticket.id, label = named(ticket), logo = LINEAR, items = open })
+	end
+	return items
 end
 
 local function color_items(current: string)
@@ -404,20 +477,24 @@ local function menu_items(row): { any }
 		if t.unread then { id = "read", label = "Mark as read" } else { id = "unread", label = "Mark as unread" },
 		"-",
 	}
-	local has_ticket = t.ticket ~= ""
-	if t.pr then
+	local pr, ticket = t.prs[1], t.tickets[1]
+	if #t.prs > 1 then
+		table.insert(items, { label = #t.prs .. " PRs", logo = GITHUB, items = pr_list(t, false) })
+	elseif pr then
 		local open = open_items("pr", "PR")
-		if not has_ticket then
+		if #t.tickets ~= 1 then
 			add_diff(open) -- no ticket menu to hold it
 		end
-		table.insert(items, { label = "PR #" .. t.pr.number, logo = GITHUB, items = open })
+		table.insert(items, { label = "PR #" .. pr.number, logo = GITHUB, items = open })
 	end
-	if has_ticket then
+	if #t.tickets > 1 then
+		table.insert(items, { label = #t.tickets .. " tickets", logo = LINEAR, items = ticket_list(t, false) })
+	elseif ticket then
 		local open = open_items("ticket", "ticket")
-		if t.pr then
+		if #t.prs == 1 then
 			add_diff(open)
 		end
-		table.insert(items, { label = t.ticket, logo = LINEAR, items = open })
+		table.insert(items, { label = ticket.id, logo = LINEAR, items = open })
 	end
 	if t.chat then
 		table.insert(items, { id = "link", label = "Link PR or ticket…" })
@@ -457,7 +534,7 @@ local function add_items(ui, parent: string, prefix: string, items: { any })
 				add(ui, key .. ":dot", key, "span", "swatch c-" .. item.color)
 			end
 			if item.logo then
-				add(ui, key .. ":logo", key, "span", "menu-logo")
+				add(ui, key .. ":logo", key, "span", "menu-logo" .. (if item.tone then " tone " .. item.tone else ""))
 				ui.svg(key .. ":logo", item.logo)
 			end
 			add(ui, key .. ":name", key, "span", "menu-name")
@@ -601,7 +678,7 @@ local function menu_event(ui, ev)
 			follow(ui)
 		end
 	elseif ev.ev == "click" and not item.disabled then
-		if item.items then
+		if item.items and not item.id then
 			open_sub(ui, i)
 		else
 			local key = menu.key
@@ -669,18 +746,29 @@ local function tab_event(ui, ev, row)
 	elseif ev.ev == "click" then
 		if ev.target == "close:" .. id then
 			ask_close(ui, ev.key, row)
-		elseif row.tab.ticket ~= "" and (ev.target == "tk:" .. id or ev.target == "tkh:" .. id or ev.target == "tkn:" .. id) then
-			if row.tab.pr then
-				hide_tip(ui)
-				show_menu(ui, ev.key, row, {
-					{ id = "diff=tern", label = "Open diff in Tern" },
-					{ id = "ticket=browser", label = "Open ticket in browser" },
-				}, "tk:" .. id, { side = "below", gap = 4 })
+		elseif #row.tab.tickets > 0 and (ev.target == "tk:" .. id or ev.target == "tkh:" .. id or ev.target == "tkn:" .. id) then
+			local below = { side = "below", gap = 4 }
+			if #row.tab.tickets > 1 then
+				show_menu(ui, ev.key, row, ticket_list(row.tab, true), "tk:" .. id, below)
+			elseif #row.tab.prs > 0 then
+				local items: { any } = { { id = "ticket=browser", label = "Open ticket in browser" } }
+				if #row.tab.prs == 1 then
+					table.insert(items, 1, { id = "diff=tern", label = "Open diff in Tern" })
+				else -- each says which it is
+					for i, pr in row.tab.prs do
+						table.insert(items, i, { id = "diff=tern " .. pr.url, label = "Open diff of #" .. pr.number .. " in Tern" })
+					end
+				end
+				show_menu(ui, ev.key, row, items, "tk:" .. id, below)
 			else
 				ui.send(ev.key, "ticket", id)
 			end
-		elseif row.tab.pr and (ev.target == "pr:" .. id or ev.target == "pri:" .. id or ev.target == "prn:" .. id or ev.target == "prb:" .. id) then
-			ui.send(ev.key, "pr", id)
+		elseif #row.tab.prs > 0 and (ev.target == "pr:" .. id or ev.target == "pri:" .. id or ev.target == "prn:" .. id or ev.target == "prb:" .. id) then
+			if #row.tab.prs > 1 then
+				show_menu(ui, ev.key, row, pr_list(row.tab, true), "pr:" .. id, { side = "below", gap = 4 })
+			else
+				ui.send(ev.key, "pr", id)
+			end
 		else
 			ui.send(ev.key, "open", id)
 		end

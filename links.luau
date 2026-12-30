@@ -1,5 +1,6 @@
--- Which pull request and ticket each chat is about, and how the pull request is doing.
--- Links are kept by pane id. A chat's branch is read with git, and GitHub is asked through `gh`.
+-- Which pull requests and tickets each chat is about, and how the pull requests are doing.
+-- Its main link is kept by pane id: a chat's branch is read with git, and GitHub is asked through
+-- `gh`. chats.py finds the others it worked on, in Claude's own files.
 
 local LINEAR = "https://linear.app/ironsite/issue/"
 local TEAM = "SW" -- the ticket prefix, in upper case
@@ -7,6 +8,8 @@ local TEAM = "SW" -- the ticket prefix, in upper case
 local GIT_S = 5
 local GITHUB_S = 60
 local STALE_S = 15 -- a hover asks again after this
+local CHATS_S = 5 -- while a chat works
+local CHATS_IDLE_S = 60
 local BUSY_S = 12 -- a chat that worked this recently may be the one that switched the branch
 
 -- kind: "manual" (set by hand), "branch" (it switched the shared checkout to it), "worktree",
@@ -23,6 +26,12 @@ local titles: { [string]: string } = {} -- of tickets, as Linear's comments on p
 local asked = "" -- the requests of the last answer
 local git_at, github_at = 0, 0
 local git_busy, github_busy = false, false
+
+-- What chats.py found, by pane id, and each chat's session, for when Tern no longer says.
+type Work = { session: string, prs: { { repo: string, number: number } }, tickets: { string } }
+local work: { [string]: Work } = {}
+local sessions: { [string]: string } = tern.kv.get("chat_sessions") or {}
+local chats_at, chats_busy, chats_asked = 0, false, ""
 
 local M = {}
 
@@ -144,6 +153,44 @@ local function read_git(chats)
 					branch_changed(at.top, at, chats)
 				end
 			end
+		end
+	end)
+end
+
+local PYTHON = 'PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:$PATH" exec python3 -I "$@"'
+
+local function read_chats(chats, refresh)
+	local command = { "/bin/sh", "-c", PYTHON, "python3", tern.plugin.dir .. "/chats.py" }
+	for _, chat in chats do
+		table.insert(command, chat.pane .. ":" .. (chat.pid or "") .. ":" .. (sessions[chat.pane] or ""))
+	end
+	chats_busy = true
+	tern.process.run(command, { timeout_ms = 20000 }, function(result, later)
+		chats_busy = false
+		local ok, answer = pcall(tern.json.decode, result.stdout)
+		if not ok or type(answer) ~= "table" or type(answer.chats) ~= "table" then
+			print("couldn't read the chats", result.status, string.sub(result.stderr or "", -300))
+			return
+		end
+		work = answer.chats
+		for ticket, title in answer.titles do
+			titles[ticket] = title
+		end
+		local now, changed = {}, false
+		for _, chat in chats do
+			local found_one = work[chat.pane]
+			now[chat.pane] = if found_one then found_one.session else sessions[chat.pane]
+			changed = changed or now[chat.pane] ~= sessions[chat.pane]
+		end
+		for pane in sessions do
+			changed = changed or now[pane] == nil
+		end
+		if changed then
+			sessions = now
+			tern.kv.set("chat_sessions", sessions)
+		end
+		if later then
+			refresh(later)
 		end
 	end)
 end
@@ -321,25 +368,48 @@ local function read_github(wanted, refresh)
 	end)
 end
 
--- Called on every refresh with the chats there are: { pane, cwd, title, busy }.
+-- A chat's main link, then the pull requests it worked on. "none" set by hand means none of them.
+local function all_links(pane: string): { Link }
+	local link = links[pane]
+	if link and link.kind == "manual" and not link.pr and not link.ticket then
+		return {}
+	end
+	local all = { link }
+	for _, pr in if work[pane] then work[pane].prs else {} do
+		table.insert(all, { kind = "chat", repo = pr.repo, pr = pr.number })
+	end
+	return all
+end
+
+-- Called on every refresh with the chats there are: { pane, pid, cwd, title, busy }.
 function M.update(chats, refresh)
 	local now = os.time()
+	local worked, who = false, {}
 	for _, chat in chats do
 		if chat.busy then
 			busy_at[chat.pane] = now
 		end
+		-- a little after it stops, too, for the last of what it wrote
+		worked = worked or now - (busy_at[chat.pane] or 0) <= CHATS_S * 2
+		table.insert(who, chat.pane .. ":" .. (chat.pid or ""))
 		detect(chat.pane, chat.cwd, chat.title)
 	end
 	if not git_busy and now - git_at >= GIT_S then
 		git_at = now
 		read_git(chats)
 	end
+	local names = table.concat(who, " ")
+	if #chats > 0 and not chats_busy
+		and (names ~= chats_asked or now - chats_at >= (if worked then CHATS_S else CHATS_IDLE_S)) then
+		chats_at, chats_asked = now, names
+		read_chats(chats, refresh)
+	end
 	local wanted, keys = {}, {}
 	for _, chat in chats do
-		local link = links[chat.pane]
-		if link then
+		for _, link in all_links(chat.pane) do
 			local key, query = request(link)
-			if key and not wanted[key] then
+			local settled = key and link.kind == "chat" and found[key] and found[key].state == "merged"
+			if key and not settled and not wanted[key] then
 				wanted[key] = { query = query, link = link }
 				table.insert(keys, key)
 			end
@@ -360,16 +430,49 @@ function M.freshen()
 	end
 end
 
--- The pull request, the ticket and the ticket's title, as far as they are known.
-function M.get(pane: number): (any, string?, string?)
-	local link = links[tostring(pane)]
-	if not link then
-		return nil, nil, nil
+local RANK = { open = 1, merging = 1, draft = 1, merged = 2, closed = 3 }
+
+-- The pull requests and tickets a chat worked on, as far as they are known, its main ones first.
+-- The other pull requests go open, merged, closed, and newest first.
+function M.get(pane: number): ({ any }, { { id: string, title: string } })
+	local name = tostring(pane)
+	local main = links[name]
+	local prs, seen = {}, {}
+	local first = nil
+	for _, link in all_links(name) do
+		local key = request(link)
+		local pr = key and found[key]
+		if pr and not seen[pr.url] then
+			seen[pr.url] = true
+			table.insert(prs, pr)
+			first = first or (link == main and pr) or nil
+		end
 	end
-	local key = request(link)
-	local pr = key and found[key] or nil
-	local ticket = link.ticket or (pr and pr.ticket) or nil
-	return pr, ticket, ticket and titles[ticket]
+	table.sort(prs, function(a, b)
+		if a == first or b == first then
+			return a == first and b ~= first
+		elseif RANK[a.state] ~= RANK[b.state] then
+			return RANK[a.state] < RANK[b.state]
+		end
+		return a.number > b.number
+	end)
+	local tickets, has = {}, {}
+	local function add(ticket: string?)
+		if ticket and not has[ticket] then
+			has[ticket] = true
+			table.insert(tickets, { id = ticket, title = titles[ticket] or "" })
+		end
+	end
+	add(main and main.ticket)
+	for _, pr in prs do
+		add(pr.ticket)
+	end
+	if not (main and main.kind == "manual" and not main.pr and not main.ticket) then
+		for _, ticket in if work[name] then work[name].tickets else {} do
+			add(ticket)
+		end
+	end
+	return prs, tickets
 end
 
 function M.ticket_url(ticket: string): string

@@ -7,8 +7,8 @@ A [Tern](https://stencil.so/tern) plugin that replaces Tern's list of tabs in th
 - Blue dot: something finished there that you haven't looked at, or you marked it unread. It shows once the chat stops working.
 - Orange dot: an agent is waiting on you
 - Pencil: you typed a message there and haven't sent it. It is hidden in the tab you are in, and while you hover (the card says "Unsent draft"). A sleeping chat keeps the pencil it had. Only Tern's own chats have it, not `claude` in a plain terminal.
-- Pull request icon: the PR this chat is about, in Linear's icons and colors (draft, open, closed, merged). A red dot on it means a check failed or changes were requested, a yellow one that checks are running, a green one that it is approved and can be merged. It opens up to its number under the pointer. Click it to open the PR. See [Pull requests and tickets](#pull-requests-and-tickets).
-- Linear logo: the chat's ticket. It opens up to the ticket's number under the pointer. Click it to open the PR's diff in Tern or the ticket in your browser; without a PR it goes straight to the ticket.
+- Pull request icon: the PR this chat is about, in Linear's icons and colors (draft, open, closed, merged). A red dot on it means a check failed or changes were requested, a yellow one that checks are running, a green one that it is approved and can be merged. It opens up to its number under the pointer. Click it to open the PR. With several PRs a small number at its corner says how many, and a click lists them. See [Pull requests and tickets](#pull-requests-and-tickets).
+- Linear logo: the chat's ticket. It opens up to the ticket's number under the pointer. Click it to open the PR's diff in Tern or the ticket in your browser; without a PR it goes straight to the ticket. Several tickets show and open the same way as several PRs.
 - A tab's color goes on its name, blue dot and working dots
 - The arrows above the list, or ⌃⌥[ and ⌃⌥], go back and forward through the tabs you were on, like a browser. Closed tabs are skipped. The history starts over when Tern or the plugin restarts.
 - Click a row to go to its tab, or a session's name to fold it. A session's name stays at the top while you scroll through its tabs, and going to a tab that is out of view scrolls to it. A folded session keeps its dot if something inside is unread.
@@ -42,7 +42,18 @@ A chat is linked to a PR and a ticket by the first of these that fits, and keeps
 
 GitHub is asked about all linked PRs in one request, once a minute, when a link changes, and when you hover. It uses the [GitHub CLI](https://cli.github.com), so `gh auth login` has to be done once. Linear is never asked: the ticket is only a link, and its title comes from the comment Linear's bot leaves on the PR, so a ticket without a PR shows just its number. Its workspace and the ticket prefix are at the top of `links.luau`.
 
-A tab with several chats shows the link of the one in front.
+### Several in one chat
+
+The link above is the chat's main one. `chats.py` adds the others the chat worked on, from the files Claude Code keeps in `~/.claude`:
+
+- PRs that Claude Code itself recorded for the chat
+- the tickets of those PRs, and tickets that Claude created, changed or commented on
+
+A PR or ticket that was only mentioned isn't counted. In a list, a click opens the item in your browser, and its submenu has the other ways. `none` in **Link PR or ticket…** hides these too.
+
+It runs every 5 seconds while a chat works, else once a minute, and reads only what is new. What it found is kept in `~/Library/Caches/tern-sidebar`, which is safe to delete. A sleeping chat's file is looked up in Tern's own `daemon.state`; that isn't a documented format, so a Tern update could break it for chats that haven't been awake since the plugin was installed.
+
+A tab with several chats shows the links of the one in front.
 
 Clicking the PR icon opens your browser. Right-click > **PR #123** or **SW-1234** lets you choose between your browser and Tern, a split next to the chat: PRs in Tern's own GitHub view, tickets and diffs in Tern's browser, which needs its own sign-in to Linear. The diff is in the ticket's menu, or in the PR's if there is no ticket.
 
@@ -87,6 +98,7 @@ Then start a new chat. Claude asks before it enters a worktree outside the repo'
 
 | File | What it does |
 | --- | --- |
+| `chats.py` | Finds the PRs and tickets each chat worked on, in Claude Code's files |
 | `window.luau` | Reads tabs, panes and agents once a second, keeps unread marks and folds, acts on clicks |
 | `links.luau` | Works out each chat's PR and ticket, and asks GitHub about the PRs |
 | `side.luau` | Draws the rows and the right-click menus |

@@ -387,6 +387,7 @@
 .tk {
 	display: none;
 	flex: none;
+	position: relative;
 	align-items: center;
 	justify-content: center;
 	min-width: 20px;
@@ -484,6 +485,21 @@
 .pr,
 .tip-pr-i {
 	color: var(--pr, var(--t2)); /* the ticket has no state */
+}
+/* How many there are, at the icon's bottom right, until it opens up to say so. */
+.count {
+	position: absolute;
+	left: 17px; /* clear of the pull request icon's own circle */
+	bottom: -1px;
+	color: var(--t1);
+	font-size: 9px;
+	font-weight: 700;
+	line-height: 9px;
+	pointer-events: none;
+}
+.tk:hover .count,
+.pr:hover .count {
+	opacity: 0;
 }
 .pr-b {
 	display: none;
@@ -709,8 +725,14 @@
 	background: transparent;
 	border: 1.5px solid var(--t3);
 }
+.menu-logo.tone {
+	color: var(--pr);
+}
 .menu-name {
 	flex: 1;
+	max-width: 320px;
+	overflow: hidden;
+	text-overflow: ellipsis;
 }
 .menu-end,
 .menu-end .ico {

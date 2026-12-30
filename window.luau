@@ -169,8 +169,10 @@ end
 local function build(cx)
 	local agent: { [number]: string } = {}
 	local asleep: { [number]: boolean } = {}
+	local pid: { [number]: number? } = {}
 	for _, a in cx.agents:list() do
 		agent[a.pane] = a.state
+		pid[a.pane] = a.pid
 		-- Tern stops a sleeping chat's program. One on another computer never has a pid here.
 		asleep[a.pane] = a.pid == nil and a.state == "idle" and (a.host or 0) == 0
 	end
@@ -200,7 +202,7 @@ local function build(cx)
 	for _, p in panes do
 		if p.kind == "agent" then
 			table.insert(chats, {
-				pane = tostring(p.pane), cwd = p.cwd or "", title = p.title or "",
+				pane = tostring(p.pane), pid = pid[p.pane], cwd = p.cwd or "", title = p.title or "",
 				busy = agent[p.pane] == "working" or p.busy == true,
 			})
 		end
@@ -225,9 +227,9 @@ local function build(cx)
 		if group then
 			local t = info[tab.id] or { alert = false, state = "", running = false, draft = false }
 			local chat = chat_of(tab, panes)
-			local pr, ticket, ticket_title = nil, nil, nil
+			local prs, tickets = {}, {}
 			if chat then
-				pr, ticket, ticket_title = links.get(chat.pane)
+				prs, tickets = links.get(chat.pane)
 			end
 			table.insert(group.tabs, {
 				id = tostring(tab.id),
@@ -242,9 +244,8 @@ local function build(cx)
 				draft = t.draft and tab.pane ~= focused, -- not while you are typing it
 				chat = chat ~= nil,
 				asleep = chat ~= nil and asleep[chat.pane] == true,
-				pr = if pr then { number = pr.number, title = pr.title, state = pr.state, badge = pr.badge, line = pr.line } else nil,
-				ticket = ticket or "",
-				ticket_title = ticket_title or "",
+				prs = prs,
+				tickets = tickets,
 			})
 		end
 	end
@@ -485,11 +486,25 @@ local function open_url(url: string)
 	tern.process.run({ "/usr/bin/open", url }, { timeout_ms = 5000 }, function() end)
 end
 
--- `where` is "tern" for a split next to the chat, else it is your browser.
-local function open_pr(cx, tab, where)
+-- `arg` is "tern" for a split next to the chat, else it is your browser, then which of the
+-- chat's pull requests or tickets it is; without that, the first.
+local function chosen(cx, tab, arg: string, tickets: boolean): (any, string, any)
+	local where, which = string.match(arg, "^(%a*) ?(.*)$")
 	local chat = chat_of(tab, cx.session:panes())
-	local pr = chat and links.get(chat.pane)
-	if not chat or not pr then
+	if chat then
+		local prs, its = links.get(chat.pane)
+		for _, item in if tickets then its else prs do
+			if which == "" or which == (if tickets then item.id else item.url) then
+				return chat, where or "", item
+			end
+		end
+	end
+	return nil, "", nil
+end
+
+local function open_pr(cx, tab, arg)
+	local chat, where, pr = chosen(cx, tab, arg, false)
+	if not chat then
 		return
 	elseif where ~= "tern" then
 		open_url(pr.url)
@@ -531,26 +546,21 @@ local function open_beside(cx, tab, chat: number, url: string)
 	end)
 end
 
-local function open_ticket(cx, tab, where)
-	local chat = chat_of(tab, cx.session:panes())
+local function open_ticket(cx, tab, arg)
+	local chat, where, ticket = chosen(cx, tab, arg, true)
 	if not chat then
 		return
-	end
-	local _, ticket = links.get(chat.pane)
-	if not ticket then
-		return
 	elseif where == "tern" then
-		open_beside(cx, tab, chat.pane, links.ticket_url(ticket))
+		open_beside(cx, tab, chat.pane, links.ticket_url(ticket.id))
 	else
-		open_url(links.ticket_url(ticket))
+		open_url(links.ticket_url(ticket.id))
 	end
 end
 
 -- The pull request's diff in Linear, which has an address made from GitHub's.
-local function open_diff(cx, tab, where)
-	local chat = chat_of(tab, cx.session:panes())
-	local pr = chat and links.get(chat.pane)
-	if not chat or not pr then
+local function open_diff(cx, tab, arg)
+	local chat, where, pr = chosen(cx, tab, arg, false)
+	if not chat then
 		return
 	end
 	local url = string.gsub(pr.url, "^https://github%.com/", "https://linear.review/")
