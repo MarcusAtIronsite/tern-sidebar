@@ -7,7 +7,7 @@ A [Tern](https://stencil.so/tern) plugin that replaces Tern's list of tabs in th
 - Blue dot: something finished there that you haven't looked at, or you marked it unread. It shows once the chat stops working.
 - Orange dot: an agent is waiting on you
 - Pencil: you typed a message there and haven't sent it. It is hidden in the tab you are in, and while you hover (the card says "Unsent draft"). A sleeping chat keeps the pencil it had. Only Tern's own chats have it, not `claude` in a plain terminal.
-- Pull request icon: the PR this chat is about, in Linear's icons and colors (draft, open, closed, merged). A red dot on it means a check failed or changes were requested, a yellow one that checks are running, a green one that it is approved and can be merged. It opens up to its number under the pointer. Click it to open the PR. With several PRs a small number at its corner says how many, and a click lists them. See [Pull requests and tickets](#pull-requests-and-tickets).
+- Pull request icon: the PR this chat is about, in Linear's icons and colors (draft, open, closed, merged). A red dot on it means a check failed or changes were requested, a yellow one that checks are running, a green one that it is approved and can be merged. It opens up to its number under the pointer. Click it to open the PR. With several PRs a small number at its corner says how many, it opens up to "4 PRs", and a click lists them. See [Pull requests and tickets](#pull-requests-and-tickets).
 - Linear logo: the chat's ticket. It opens up to the ticket's number under the pointer. Click it to open the PR's diff in Tern or the ticket in your browser; without a PR it goes straight to the ticket. Several tickets show and open the same way as several PRs.
 - The drawer under the list: the tickets, pull requests and links of the chat in front. See [The drawer](#the-drawer).
 - A tab's color goes on its name, blue dot and working dots
@@ -41,7 +41,7 @@ A chat is linked to a PR and a ticket by the first of these that fits, and keeps
 3. The branch it switched the main checkout to. Only the chat that was working at that moment gets it. If two were, neither does.
 4. A ticket in the chat's name.
 
-GitHub is asked about all linked PRs in one request, once a minute, when a link changes, and when you hover. It uses the [GitHub CLI](https://cli.github.com), so `gh auth login` has to be done once. Linear is never asked: the ticket is only a link, and its title comes from the comment Linear's bot leaves on the PR, so a ticket without a PR shows just its number. Its workspace and the ticket prefix are at the top of `links.luau`.
+GitHub is asked about all linked PRs in one request, once a minute and when you hover. A new one is asked about right away, and stacks are followed one PR at a time, only for the chat in front. It uses the [GitHub CLI](https://cli.github.com), so `gh auth login` has to be done once. Linear is never asked: the ticket is only a link, and its title comes from the comment Linear's bot leaves on the PR, so a ticket without a PR shows just its number. Its workspace and the ticket prefix are at the top of `links.luau`.
 
 ### Several in one chat
 
@@ -61,10 +61,11 @@ A tab with several chats shows the links of the one in front.
 The drawer under the list follows the tab you are in. Click its top edge to close or open it, or a group's name to fold that group; both are remembered, for all chats.
 
 - **Tickets** and **Pull requests**: what the chat worked on, the same ones its icons show
+- **PR stack**: when a PR of the chat is based on another PR's branch, or has others based on its own, the whole stack is here, drawn like Linear's: the last to merge on top, side branches a step to the right. The dot has the PR's state: gray for a draft, green open, purple merged, red closed. The chat's own PRs are bright. Titles leave out their "feat(server):", and the full one is under the pointer, with checks and review. A PR that GitHub moved to `main` when the one under it merged stays in the stack, but is only found from its own side, so a chat with just the lower PR may not show it.
 - **Links**: other links Claude gave, newest first. Links in code blocks, and the ones you sent, are left out.
 - **Mentioned**, folded at first: tickets and PRs that came up in what you or Claude wrote. A PR given only as a number, like "PR #123", is taken to be in the chat's own repo. At most 20 of each.
 
-Click an item to open it in your browser. Right-click it to open it in Tern, or for a PR's diff.
+An item under the pointer has two buttons: a split next to the chat, and your browser. A click on the rest of it opens your browser too. Right-click it for a PR's diff.
 
 Clicking the PR icon opens your browser. Right-click > **PR #123** or **SW-1234** lets you choose between your browser and Tern, a split next to the chat: PRs in Tern's own GitHub view, tickets and diffs in Tern's browser, which needs its own sign-in to Linear. The diff is in the ticket's menu, or in the PR's if there is no ticket.
 

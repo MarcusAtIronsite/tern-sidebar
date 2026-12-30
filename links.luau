@@ -22,8 +22,12 @@ local repos: { [string]: Repo } = {} -- by folder
 local last_branch: { [string]: string } = {} -- of each shared checkout
 local busy_at: { [string]: number } = {}
 local found: { [string]: any } = {} -- a request's key → its pull request, or false
+local known: { [string]: any } = {} -- every pull request seen, by address
+-- What a pull request is stacked on (the one its base branch is of), and what is on it.
+local near: { [string]: { base: string?, next: { string } } } = {}
+local STACK_MAX = 30
 local titles: { [string]: string } = {} -- of tickets, as Linear's comments on pull requests give them
-local asked = "" -- the requests of the last answer
+local asked = "" -- what had no answer yet when GitHub was last asked
 local git_at, github_at = 0, 0
 local git_busy, github_busy = false, false
 
@@ -223,7 +227,9 @@ local function request(link: Link): (string?, string?)
 	return nil, nil
 end
 
-local FIELDS = [[fragment P on PullRequest{number title url state isDraft isInMergeQueue reviewDecision headRefName headRefOid
+local FIELDS = [[fragment P on PullRequest{number title url state isDraft isInMergeQueue reviewDecision headRefName headRefOid baseRefName isCrossRepository
+timelineItems(last:5,itemTypes:[BASE_REF_CHANGED_EVENT,AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT]){nodes{
+...on BaseRefChangedEvent{was:previousRefName} ...on AutomaticBaseChangeSucceededEvent{was:oldBase}}}
 latestOpinionatedReviews(first:20){nodes{state}} comments(first:20){nodes{body}}
 commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:1){
 checkRunCountsByState{state count} statusContextCountsByState{state count}}}}}}}]]
@@ -261,6 +267,20 @@ local function read_titles(p)
 			end
 		end
 	end
+end
+
+-- The branch it is stacked on. Once that one merges GitHub moves it to main, so then it is the
+-- last one it had before; the second value says so.
+local function base_of(p): (string, boolean)
+	local events = if is_map(p.timelineItems) then p.timelineItems.nodes else {}
+	if not own_branch(p.baseRefName) then
+		for i = #events, 1, -1 do
+			if own_branch(events[i].was) then
+				return events[i].was, true
+			end
+		end
+	end
+	return p.baseRefName, false
 end
 
 local function summary(p)
@@ -306,10 +326,14 @@ local function summary(p)
 			table.insert(parts, "Needs review")
 		end
 	end
-	return {
+	local base, moved = base_of(p)
+	local result = {
+		head = p.headRefName, base = base, moved = moved, fork = p.isCrossRepository == true,
 		number = p.number, title = p.title, url = p.url, state = state, badge = badge,
 		line = table.concat(parts, " · "), ticket = ticket_in(p.title) or ticket_in(p.headRefName),
 	}
+	known[p.url] = result
+	return result
 end
 
 -- The one to show of those that match: an open one before a closed one, then the newest.
@@ -337,6 +361,94 @@ local function pick(link: Link, answer)
 	return if best then summary(best) else false
 end
 
+local function live(pr): boolean
+	return pr.state ~= "merged" and pr.state ~= "closed"
+end
+
+-- Asks for a pull request's neighbors in its stack: what its base branch is of, and what has its
+-- own branch as base.
+local function near_query(pr): string?
+	local owner, name = string.match(pr.url, "github%.com/([^/]+)/([^/]+)/pull/")
+	if not owner or pr.fork then
+		return nil
+	end
+	local q = tern.json.encode
+	local parts = {}
+	if own_branch(pr.base) then
+		table.insert(parts, "base:pullRequests(first:5,orderBy:{field:CREATED_AT,direction:DESC},headRefName:" .. q(pr.base) .. "){nodes{...P}}")
+	end
+	if own_branch(pr.head) then
+		table.insert(parts, "next:pullRequests(first:10,baseRefName:" .. q(pr.head) .. "){nodes{...P}}")
+	end
+	if #parts == 0 then
+		return nil
+	end
+	return "repository(owner:" .. q(owner) .. ",name:" .. q(name) .. "){" .. table.concat(parts, " ") .. "}"
+end
+
+local STATE_RANK = { OPEN = 3, MERGED = 2, CLOSED = 1 }
+
+local function read_near(url: string, answer)
+	local at = { base = nil, next = {} }
+	local best = 0
+	for _, p in if is_map(answer.base) then answer.base.nodes else {} do
+		-- One moved to main while its old base is still open was taken off the stack.
+		local fits = p.isCrossRepository ~= true and p.url ~= url and (p.state == "MERGED" or not known[url].moved)
+		if fits and STATE_RANK[p.state] > best then
+			best = STATE_RANK[p.state]
+			at.base = summary(p).url
+		end
+	end
+	for _, p in if is_map(answer.next) then answer.next.nodes else {} do
+		if p.url ~= url then
+			table.insert(at.next, summary(p).url)
+		end
+	end
+	near[url] = at
+end
+
+-- The stack a pull request is in, as far as it is known: its lowest one, and by address each one
+-- with what is on it. Calls `each` with every one.
+local function around(pr, each): (any, { [string]: { any } })
+	local root = pr
+	local under = { [pr.url] = true }
+	each(pr)
+	while near[root.url] and near[root.url].base do
+		local below = known[near[root.url].base]
+		if not below or under[below.url] then
+			break
+		end
+		under[below.url] = true
+		root = below
+		each(root)
+	end
+	-- What is on each, from both sides: one moved to main since is only known from its own.
+	local on, placed = {}, { [root.url] = true }
+	local todo, count = { root }, 1
+	while #todo > 0 do
+		local at = table.remove(todo, 1)
+		on[at.url] = {}
+		local urls = if near[at.url] then table.clone(near[at.url].next) else {}
+		for url in under do
+			if near[url] and near[url].base == at.url then
+				table.insert(urls, url)
+			end
+		end
+		for _, url in urls do
+			if known[url] and not placed[url] and count < STACK_MAX then
+				placed[url] = true
+				count += 1
+				table.insert(on[at.url], known[url])
+				table.insert(todo, known[url])
+				if not under[url] then
+					each(known[url])
+				end
+			end
+		end
+	end
+	return root, on
+end
+
 local GH = 'PATH="/opt/homebrew/bin:/usr/local/bin:$PATH" exec gh api graphql -f query="$1"'
 
 local function read_github(wanted, refresh)
@@ -346,7 +458,6 @@ local function read_github(wanted, refresh)
 		table.insert(parts, "q" .. #keys .. ":" .. item.query)
 	end
 	github_busy = true
-	github_at = os.time()
 	local query = "query{" .. table.concat(parts, "\n") .. "}\n" .. FIELDS
 	tern.process.run({ "/bin/sh", "-c", GH, "gh", query }, { timeout_ms = 20000 }, function(result, later)
 		github_busy = false
@@ -359,8 +470,16 @@ local function read_github(wanted, refresh)
 		for i, key in keys do
 			local part = answer.data["q" .. i]
 			if is_map(part) then
-				local fine, pr = pcall(pick, wanted[key].link, part)
-				if fine then
+				local near_url = wanted[key].near
+				local fine, pr
+				if near_url then
+					fine, pr = pcall(read_near, near_url, part)
+				else
+					fine, pr = pcall(pick, wanted[key].link, part)
+				end
+				if near_url and fine then
+					continue
+				elseif fine then
 					found[key] = pr
 				else
 					print("couldn't read a pull request", pr)
@@ -424,7 +543,8 @@ function M.update(chats, front: number?, refresh)
 		chats_at, chats_asked = now, names
 		read_chats(chats, refresh)
 	end
-	local wanted, keys, new = {}, {}, false
+	local wanted, keys = {}, {}
+	local missing, new = {}, {} -- the ones with no answer yet
 	for _, chat in chats do
 		local all = all_links(chat.pane)
 		if chat.pane == tostring(front) then
@@ -436,17 +556,40 @@ function M.update(chats, front: number?, refresh)
 			local settled = if link.kind == "said" then pr == false or (pr and (pr.state == "merged" or pr.state == "closed"))
 				else link.kind == "chat" and pr and pr.state == "merged"
 			if key and not settled and not wanted[key] then
-				new = new or pr == nil
 				wanted[key] = { query = query, link = link }
+				if pr == nil then
+					missing[key] = wanted[key]
+					table.insert(new, key)
+				end
 				table.insert(keys, key)
 			end
 		end
 	end
-	table.sort(keys)
-	local all = table.concat(keys, "\n")
-	if #keys > 0 and not github_busy and ((new and all ~= asked) or now - github_at >= GITHUB_S) then
-		asked = all
+	for _, pr in if front then M.get(front) else {} do
+		around(pr, function(one)
+			local key = "near " .. one.url
+			local query = not wanted[key] and (live(one) or not near[one.url]) and near_query(one)
+			if query then
+				wanted[key] = { query = query, near = one.url }
+				table.insert(keys, key)
+				if not near[one.url] then -- one more step along the stack
+					missing[key] = wanted[key]
+					table.insert(new, key)
+				end
+			end
+		end)
+	end
+	if github_busy or #keys == 0 then
+		return
+	end
+	table.sort(new)
+	local names_new = table.concat(new, "\n")
+	if now - github_at >= GITHUB_S then
+		github_at, asked = now, names_new
 		read_github(wanted, refresh)
+	elseif #new > 0 and names_new ~= asked then
+		asked = names_new -- once; after that they wait for the next full round
+		read_github(missing, refresh)
 	end
 end
 
@@ -500,6 +643,83 @@ function M.get(pane: number): ({ any }, { { id: string, title: string } })
 		end
 	end
 	return prs, tickets
+end
+
+-- The stacks a chat's pull requests are in, drawn like Linear's: the last to merge first, and what
+-- branches off the longest line a step to the right. `rail` has the parts of a row's lines, one
+-- column each: "node" for the pull request itself, "through" for a line passing by, and how it
+-- goes on below: "down", "long" (past a branch) or "curve" (into the line on its left).
+function M.stacks(pane: number): { { { pr: any, rail: { string } } } }
+	local stacks, drawn = {}, {}
+	for _, pr in M.get(pane) do
+		local root, on = around(pr, function() end)
+		if drawn[pr.url] or drawn[root.url] or #on[root.url] == 0 then
+			continue
+		end
+		-- Two halves of one stack can overlap until what joins them is known.
+		for _, above in on do
+			for i = #above, 1, -1 do
+				if drawn[above[i].url] then
+					table.remove(above, i)
+				end
+			end
+		end
+		local rows, columns = {}, 1
+		local function length(one): number
+			local most = 0
+			for _, other in on[one.url] or {} do
+				most = math.max(most, length(other))
+			end
+			return most + 1
+		end
+		local function walk(one, column: number)
+			drawn[one.url] = true
+			columns = math.max(columns, column)
+			local above = table.clone(on[one.url] or {})
+			table.sort(above, function(a, b)
+				if (a.state == "closed") ~= (b.state == "closed") then
+					return b.state == "closed"
+				elseif length(a) ~= length(b) then
+					return length(a) > length(b)
+				end
+				return a.number > b.number
+			end)
+			for i, other in above do
+				local from = #rows + 1
+				walk(other, if i == 1 then column else column + 1)
+				local last = rows[#rows]
+				if i == 1 then
+					last.rail[column] = if #above == 1 then "node down" else "node long"
+				else
+					for n = from, #rows do
+						rows[n].rail[column] = "through"
+					end
+					last.rail[column + 1] = "node curve"
+					if i == #above then
+						last.rail[column] = "through end"
+					end
+				end
+			end
+			local rail = {}
+			for n = 1, column - 1 do
+				rail[n] = ""
+			end
+			rail[column] = "node"
+			table.insert(rows, { pr = one, rail = rail })
+		end
+		walk(root, 1)
+		for _, row in rows do
+			for n = #row.rail + 1, columns do
+				row.rail[n] = ""
+			end
+		end
+		table.insert(stacks, rows)
+	end
+	return stacks
+end
+
+function M.pr_at(url: string): any
+	return known[url]
 end
 
 -- What else came up in a chat: pull requests and tickets it didn't work on, and Claude's links.

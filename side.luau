@@ -8,7 +8,7 @@ type Tab = {
 	chat: boolean, prs: { Pr }, tickets: { Ticket }, -- the main ones first
 }
 type Group = { id: string, name: string, locked: boolean, collapsed: boolean, tabs: { Tab } }
-type Item = { id: string, label: string, state: string?, badge: string?, hint: string?, site: string?, diff: string? }
+type Item = { id: string, label: string, state: string?, badge: string?, hint: string?, site: string?, diff: string?, number: string?, rail: { string }?, own: boolean? }
 type Section = { tab: string, hidden: boolean, groups: { { id: string, name: string, folded: boolean, items: { Item } } } }
 type Model = { groups: { Group }, section: Section?, back: string, forward: string, usage: { id: string, cpu: string, memory: string, path: string? }? }
 
@@ -246,7 +246,7 @@ local function fill(ui, model: Model)
 			set_classes(ui, "tk:" .. t.id, if ticket then "tk on" else "tk")
 			if ticket then
 				local many = #t.tickets > 1
-				ui.text("tkn:" .. t.id, if many then tostring(#t.tickets) else "#" .. string.match(ticket.id, "%d+$"))
+				ui.text("tkn:" .. t.id, if many then #t.tickets .. " tickets" else "#" .. string.match(ticket.id, "%d+$"))
 				ui.attr("tk:" .. t.id, "aria-label", if many then #t.tickets .. " tickets"
 					else (if pr then "Diff and ticket " else "Open ticket ") .. ticket.id)
 			end
@@ -256,7 +256,7 @@ local function fill(ui, model: Model)
 			if pr then
 				local many = #t.prs > 1
 				draw_pr(ui, "pri:" .. t.id, pr.state)
-				ui.text("prn:" .. t.id, if many then tostring(#t.prs) else "#" .. pr.number)
+				ui.text("prn:" .. t.id, if many then #t.prs .. " PRs" else "#" .. pr.number)
 				ui.attr("pr:" .. t.id, "aria-label", if many then #t.prs .. " pull requests"
 					else "Open pull request " .. pr.number .. ", " .. pr.state .. (if pr.line ~= "" then ", " .. pr.line else ""))
 			end
@@ -363,17 +363,63 @@ local function build(ui, model: Model)
 	end
 end
 
+-- The drawer covers the end of the list as it opens and fills, so the tab in front may need to
+-- move. Not later than that, or it would undo your own scrolling.
+local SETTLE_MS = 15000
+local settling: number? = nil -- the timer that ends it
+local section_look = ""
+local function keep_in_view(ui, tab: string, look: string, toggled: boolean)
+	if look == section_look then
+		return
+	end
+	section_look = look
+	if toggled then
+		if settling then
+			ui.cancel(settling)
+		end
+		settling = ui.after(SETTLE_MS, function()
+			settling = nil
+		end)
+	end
+	if settling then
+		ui.after(400, function(later) -- once it has moved
+			local row = tabs["tab:" .. tab]
+			if row and row.tab.active and not row.group.collapsed then
+				later.scroll_into_view("tab:" .. tab, "nearest")
+			end
+		end)
+	end
+end
+
 -- The section under the list: what the chat in front worked on, linked to and mentioned.
 local section: Section? = nil
 local section_shape = ""
 local section_items: { [string]: Item } = {} -- by row key
+
+-- The two buttons at the end of a row, seen while the pointer is on it. A click anywhere else on
+-- the row does the same as the second.
+local WAYS = {
+	{ id = "tern", icon = "split", label = "Open in a split" },
+	{ id = "browser", icon = "arrow-diag", label = "Open in browser" },
+}
+local function add_ways(ui, row: string)
+	add(ui, row .. ":ways", row, "span", "ways")
+	for _, way in WAYS do
+		local key = row .. ":" .. way.id
+		add(ui, key, row .. ":ways", "span", "way")
+		ui.icon(key, way.icon)
+		ui.attr(key, "role", "button")
+		ui.attr(key, "aria-label", way.label)
+		ui.attr(key, "title", way.label)
+	end
+end
 
 local function build_section(ui, sec: Section?)
 	local parts = {}
 	for _, g in if sec then sec.groups else {} do
 		table.insert(parts, g.id)
 		for _, item in g.items do
-			table.insert(parts, item.id)
+			table.insert(parts, item.id .. (if item.rail then " " .. #item.rail else ""))
 		end
 	end
 	local now = (if sec then sec.tab else "") .. "\n" .. table.concat(parts, "\n")
@@ -430,6 +476,16 @@ local function build_section(ui, sec: Section?)
 			add(ui, row, key .. ":rows", "button", "sec-row")
 			ui.bind(row, "click")
 			ui.bind(row, "contextmenu")
+			if item.rail then
+				add(ui, row .. ":rail", row, "span", "rail")
+				for n in item.rail do
+					add(ui, row .. ":r" .. n, row .. ":rail", "span")
+				end
+				add(ui, row .. ":n", row, "span", "sec-num")
+				add(ui, row .. ":v", row, "span", "sec-label")
+				add_ways(ui, row)
+				continue
+			end
 			add(ui, row .. ":i", row, "span")
 			if string.sub(item.id, 1, 7) == "ticket " then
 				ui.svg(row .. ":i", LINEAR)
@@ -438,12 +494,21 @@ local function build_section(ui, sec: Section?)
 			end
 			add(ui, row .. ":v", row, "span", "sec-label")
 			add(ui, row .. ":s", row, "span", "sec-site")
+			add_ways(ui, row)
 		end
 	end
 end
 
 local function draw_section(ui, sec: Section?)
+	local before = section
 	build_section(ui, sec)
+	if sec then
+		local look = section_shape .. (if sec.hidden then "hidden" else "")
+		for _, g in sec.groups do
+			look ..= if g.folded then "-" else "+"
+		end
+		keep_in_view(ui, sec.tab, look, not before or before.tab ~= sec.tab or before.hidden ~= sec.hidden)
+	end
 	section, section_items = sec, {}
 	if not sec then
 		return
@@ -461,6 +526,15 @@ local function draw_section(ui, sec: Section?)
 			local row = "d:i:" .. item.id
 			section_items[row] = item
 			ui.text(row .. ":v", item.label)
+			if item.rail then
+				set_classes(ui, row, if item.own then "sec-row stack own" else "sec-row stack")
+				ui.text(row .. ":n", item.number)
+				ui.attr(row, "title", item.hint)
+				for n, part in item.rail do
+					set_classes(ui, row .. ":r" .. n, "rail-" .. (if part == "" then "none" else part) .. " s-" .. item.state)
+				end
+				continue
+			end
 			ui.text(row .. ":s", item.site or "")
 			ui.attr(row, "title", item.label .. (if item.hint and item.hint ~= "" then "\n" .. item.hint else ""))
 			set_classes(ui, row .. ":i", "sec-i" .. (if item.state then " tone s-" .. item.state .. " d-" .. (item.badge or "") else ""))
@@ -932,14 +1006,15 @@ local function section_event(ui, ev)
 		return
 	end
 	local tab = "tab:" .. section.tab
-	local group = string.match(ev.key, "^d:g:(%a+):head$")
+	local group = string.match(ev.key, "^d:g:(%w+):head$")
 	local item = section_items[ev.key]
 	if ev.ev == "click" and (group or ev.key == "sec:head") then
 		ui.send(ev.key, "d:fold", section.tab .. "\t" .. (group or ""))
 	elseif item and tabs[tab] then
 		local kind, which = string.match(item.id, "^(%a+) (.+)$")
 		if ev.ev == "click" then
-			ui.send(ev.key, kind, section.tab .. "\tbrowser " .. which)
+			local where = if ev.target == ev.key .. ":tern" then "tern" else "browser"
+			ui.send(ev.key, kind, section.tab .. "\t" .. where .. " " .. which)
 		elseif ev.ev == "contextmenu" then
 			local items = open_items(kind, if kind == "pr" then "PR" elseif kind == "url" then "link" else "ticket", which)
 			if kind == "pr" or item.diff then

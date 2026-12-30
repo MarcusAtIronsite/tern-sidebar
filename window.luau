@@ -175,13 +175,29 @@ local function section_of(tab, chat)
 	local prs, tickets = links.get(chat.pane)
 	local said_prs, said_tickets, urls = links.said(chat.pane, chat.cwd or "")
 	local groups = {}
-	local function group(id: string, name: string, items: { any })
+	local listed = {}
+	local function group(id: string, name: string, all: { any })
+		local items = {}
+		for _, item in all do
+			if not listed[item.id] then -- the same one twice would take the whole panel down
+				listed[item.id] = true
+				table.insert(items, item)
+			end
+		end
 		if #items > 0 then
 			table.insert(groups, { id = id, name = name, folded = section.folded[id] == true, items = items })
 		end
 	end
+	-- Stacks show their pull requests, so the other groups don't.
+	local own, stacked = {}, {}
+	for _, pr in prs do
+		own[pr.url] = true
+	end
 	local function add_prs(items, list)
 		for _, pr in list do
+			if stacked[pr.url] then
+				continue
+			end
 			table.insert(items, {
 				id = "pr " .. pr.url, label = "#" .. pr.number .. " " .. pr.title, state = pr.state, badge = pr.badge, hint = pr.line,
 			})
@@ -211,6 +227,23 @@ local function section_of(tab, chat)
 		})
 	end
 	group("tickets", "Tickets", add_tickets({}, tickets, prs))
+	local stacks = links.stacks(chat.pane)
+	for i, stack in stacks do
+		local items = {}
+		for _, row in stack do
+			local pr = row.pr
+			stacked[pr.url] = true
+			table.insert(items, {
+				id = "pr " .. pr.url, number = "#" .. pr.number, state = pr.state, rail = row.rail, own = own[pr.url] == true,
+				-- no room for "feat(server): "
+				label = string.match(pr.title, "^%l+%b():%s*(.+)$") or string.match(pr.title, "^feat:%s*(.+)$")
+					or string.match(pr.title, "^fix:%s*(.+)$") or string.match(pr.title, "^chore:%s*(.+)$") or pr.title,
+				hint = "#" .. pr.number .. " " .. pr.title .. "\n" .. string.upper(string.sub(pr.state, 1, 1)) .. string.sub(pr.state, 2)
+					.. (if pr.line ~= "" then " · " .. pr.line else ""),
+			})
+		end
+		group("stack" .. i, "PR stack", items)
+	end
 	group("prs", "Pull requests", add_prs({}, prs))
 	group("links", "Links", sites)
 	group("mentioned", "Mentioned", add_prs(add_tickets({}, said_tickets, said_prs), said_prs))
@@ -552,18 +585,21 @@ local function open_url(url: string)
 	tern.process.run({ "/usr/bin/open", url }, { timeout_ms = 5000 }, function() end)
 end
 
--- `arg` is "tern" for a split next to the chat, else it is your browser, then which of the
--- chat's pull requests or tickets it is; without that, the first.
+-- `arg` is "tern" for a split next to the chat, else it is your browser, then which pull request
+-- or ticket; without that, the chat's first.
 local function chosen(cx, tab, arg: string, tickets: boolean): (any, string, any)
 	local where, which = string.match(arg, "^(%a*) ?(.*)$")
 	local chat = chat_of(tab, cx.session:panes())
 	if chat then
-		local prs, its = links.get(chat.pane)
-		local said_prs, said_tickets = links.said(chat.pane, chat.cwd or "")
-		table.move(said_prs, 1, #said_prs, #prs + 1, prs)
-		table.move(said_tickets, 1, #said_tickets, #its + 1, its)
-		for _, item in if tickets then its else prs do
-			if which == "" or which == (if tickets then item.id else item.url) then
+		if which ~= "" then
+			local item = if tickets then { id = which } else links.pr_at(which)
+			if item then
+				return chat, where or "", item
+			end
+		else
+			local prs, its = links.get(chat.pane)
+			local item = if tickets then its[1] else prs[1]
+			if item then
 				return chat, where or "", item
 			end
 		end

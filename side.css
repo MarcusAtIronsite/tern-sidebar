@@ -435,7 +435,7 @@
 }
 .tk:hover .tk-name,
 .pr:hover .pr-name {
-	max-width: 60px;
+	max-width: 80px; /* "12 tickets" */
 	margin-left: 5px;
 	opacity: 1;
 }
@@ -676,10 +676,6 @@
 	border-radius: 10px;
 	background: transparent;
 	color: var(--t2);
-	transition: background-color 0.15s var(--ease);
-}
-.sec-head:hover {
-	background: color-mix(in srgb, var(--t1) 6%, transparent);
 }
 .sec.shut > .sec-head {
 	height: 24px;
@@ -701,7 +697,7 @@
 	gap: 6px;
 	width: 100%;
 	height: 24px;
-	padding: 0 10px;
+	padding: 0 6px;
 	border: 0;
 	background: transparent;
 	color: var(--t3);
@@ -721,7 +717,7 @@
 	transform: rotate(0deg);
 }
 .sec-root {
-	padding-bottom: 6px;
+	padding: 0 6px 6px;
 }
 .sec-n {
 	flex: none;
@@ -740,6 +736,7 @@
 .sec-scroll {
 	min-height: 0;
 	max-height: 300px;
+	overflow-anchor: none; /* or it stays at the bottom as it fills */
 	overflow-x: hidden;
 	overflow-y: auto;
 	scrollbar-width: none;
@@ -761,7 +758,7 @@
 	gap: 8px;
 	width: 100%;
 	height: 26px;
-	padding: 0 10px;
+	padding: 0 6px;
 	border: 0;
 	border-radius: 7px;
 	background: transparent;
@@ -771,6 +768,80 @@
 .sec-row:hover {
 	background: color-mix(in srgb, var(--t1) 6%, transparent);
 	color: var(--t1);
+}
+/* A stack, drawn after Linear's: a dot in the color of its state for each pull request, with short
+   lines between them. */
+.rail {
+	flex: none;
+	display: flex;
+	align-self: stretch;
+	pointer-events: none;
+}
+.rail > span {
+	position: relative;
+	width: 14px;
+}
+.rail-node::before {
+	content: '';
+	position: absolute;
+	top: 10.5px;
+	left: 4.5px;
+	width: 5px;
+	height: 5px;
+	border-radius: 50%;
+	background: var(--pr);
+	box-shadow: 0 0 0 4px color-mix(in srgb, var(--pr) 25%, transparent);
+}
+.down::after,
+.long::after,
+.rail-through::after {
+	content: '';
+	position: absolute;
+	left: 6.5px;
+	width: 1px;
+	background: var(--t4);
+}
+.down::after {
+	top: 23px;
+	height: 6px;
+}
+.long::after {
+	top: 23px;
+	height: 3px;
+}
+.rail-through::after {
+	top: 0;
+	height: 26px;
+}
+.rail-through.end::after {
+	height: 24px;
+}
+.curve::after {
+	content: '';
+	position: absolute;
+	top: 22px;
+	left: -7.5px; /* the line on its left */
+	width: 15px;
+	height: 6px;
+	border: 0 solid var(--t4);
+	border-width: 0 1px 1px 0;
+	border-radius: 0 0 6px 0;
+}
+.sec-num {
+	flex: none;
+	color: var(--t3);
+	font-size: 12px;
+	font-variant-numeric: tabular-nums;
+	pointer-events: none;
+}
+.sec-row.stack {
+	gap: 6px;
+}
+.sec-row.own {
+	color: var(--t1);
+}
+.sec-row.own .sec-label {
+	font-weight: 500;
 }
 .sec-i {
 	flex: none;
@@ -822,8 +893,38 @@
 	font-size: 11px;
 	pointer-events: none;
 }
+.ways {
+	display: none;
+	flex: none;
+	gap: 2px;
+	margin-right: -2px;
+}
+.sec-row:hover .ways {
+	display: flex;
+}
+.sec-row:hover .sec-site {
+	display: none; /* room for the buttons */
+}
+.way {
+	display: grid;
+	place-items: center;
+	width: 20px;
+	height: 20px;
+	border-radius: 5px;
+	color: var(--t3);
+}
+.way:hover {
+	background: var(--fill-3);
+	color: var(--t1);
+}
+.way .ico {
+	display: block;
+	width: 13px;
+	height: 13px;
+	pointer-events: none;
+}
 .sec-none {
-	padding: 4px 10px 8px 26px;
+	padding: 4px 6px 4px 22px;
 	color: var(--t4);
 	font-size: 12px;
 }
