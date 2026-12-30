@@ -10,6 +10,7 @@ A [Tern](https://stencil.so/tern) plugin that replaces Tern's list of tabs in th
 - Pull request icon: the PR this chat is about, in Linear's icons and colors (draft, open, closed, merged). A red dot on it means a check failed or changes were requested, a yellow one that checks are running, a green one that it is approved and can be merged. It opens up to its number under the pointer. Click it to open the PR. See [Pull requests and tickets](#pull-requests-and-tickets).
 - Linear logo: the chat's ticket. It opens up to the ticket's number under the pointer. Click it to open the PR's diff in Tern or the ticket in your browser; without a PR it goes straight to the ticket.
 - A tab's color goes on its name, blue dot and working dots
+- The arrows above the list, or ⌃⌥[ and ⌃⌥], go back and forward through the tabs you were on, like a browser. Closed tabs are skipped. The history starts over when Tern or the plugin restarts.
 - Click a row to go to its tab, or a session's name to fold it. A session's name stays at the top while you scroll through its tabs, and going to a tab that is out of view scrolls to it. A folded session keeps its dot if something inside is unread.
 - Drag a tab to reorder it, or into another session. Dropping it on a session's name puts it first there.
 - Drag a split onto a tab to join it, or onto a session's name to give it its own tab there.

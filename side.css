@@ -8,6 +8,46 @@
 	scroll-timeline-name: --list;
 	scroll-timeline-axis: block;
 }
+/* Back and forward, in the empty strip above the list. */
+.nav {
+	position: absolute;
+	top: -46px;
+	right: -2px; /* lines up with the + and × below */
+	display: flex;
+	gap: 2px;
+	-webkit-app-region: no-drag;
+}
+.nav-go {
+	display: grid;
+	place-items: center;
+	width: 28px;
+	height: 28px;
+	padding: 0;
+	border: 0;
+	border-radius: 6px;
+	background: transparent;
+	color: var(--t2);
+	transition:
+		background-color 0.15s var(--ease),
+		color 0.15s var(--ease);
+}
+.nav-go:hover {
+	background: var(--fill-3);
+	color: var(--t1);
+}
+.nav-go.off {
+	color: var(--t4);
+	background: transparent;
+	pointer-events: none;
+}
+.nav-go .ico {
+	display: block;
+	width: 18px;
+	height: 18px;
+}
+.nav-go.back .ico {
+	transform: rotate(180deg);
+}
 .chats {
 	display: flex;
 	flex-direction: column;

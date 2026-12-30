@@ -108,6 +108,50 @@ end
 
 local refresh -- below
 
+-- The tabs you were on, oldest first, and where in it you are now. Like a browser's history:
+-- going back keeps what is ahead, and going anywhere else drops it.
+local TRAIL_MAX = 50
+local trail: { number } = {}
+local trail_at = 0
+
+local function visit(tab: number)
+	if trail[trail_at] == tab then
+		return -- also when back or forward came here
+	end
+	for i = #trail, trail_at + 1, -1 do
+		table.remove(trail, i)
+	end
+	table.insert(trail, tab)
+	if #trail > TRAIL_MAX then
+		table.remove(trail, 1)
+	end
+	trail_at = #trail
+end
+
+-- The nearest tab that way (-1 back, 1 forward) that is still open and isn't the current one.
+local function trail_step(tabs, by: number)
+	local i = trail_at + by
+	while trail[i] do
+		if trail[i] ~= trail[trail_at] then
+			for _, tab in tabs do
+				if tab.id == trail[i] then
+					return tab, i
+				end
+			end
+		end
+		i += by
+	end
+	return nil, nil
+end
+
+local function travel(cx, by: number)
+	local tab, i = trail_step(cx.session:tabs(), by)
+	if tab and i then
+		trail_at = i
+		cx.layout:focus(tab.pane)
+	end
+end
+
 -- The split a tab's link belongs to: the one in front if it is a chat, else its first chat.
 local function chat_of(tab, panes)
 	local first = nil
@@ -204,7 +248,11 @@ local function build(cx)
 			})
 		end
 	end
-	return { groups = groups, usage = usage }
+	local back, ahead = trail_step(tabs, -1), trail_step(tabs, 1)
+	return {
+		groups = groups, usage = usage,
+		back = if back then label_of(back) else "", forward = if ahead then label_of(ahead) else "",
+	}
 end
 
 function refresh(cx)
@@ -726,6 +774,11 @@ tern.ui.mount(MOUNT, {
 	model = { groups = {} },
 	-- `value` is a tab, pane or session id, then a tab character and an argument for some.
 	event = function(ev, cx)
+		if ev.ev == "back" or ev.ev == "forward" then
+			travel(cx, if ev.ev == "back" then -1 else 1)
+			refresh(cx)
+			return
+		end
 		local id, arg = string.match(ev.value, "^(%d+)\t?(.*)$")
 		local num = tonumber(id)
 		if not num then
@@ -761,10 +814,21 @@ tern.ui.mount(MOUNT, {
 tern.on("focus", function(ev, cx)
 	if ev.tab ~= last_tab then
 		last_tab = ev.tab
+		visit(ev.tab)
 		set_marked(ev.tab, false)
 	end
 	refresh(cx)
 end)
+
+for id, way in { back = { "Go back a tab", "ctrl+alt+[", -1 }, forward = { "Go forward a tab", "ctrl+alt+]", 1 } } do
+	tern.command({
+		id = id, title = way[1], description = "Through the tabs you were on, like a browser",
+		icon = if id == "back" then "arrow-left" else "arrow-right", group = "Tabs", keys = { way[2] },
+		run = function(cx)
+			travel(cx, way[3])
+		end,
+	})
+end
 
 local function tick(cx)
 	tern.timer(POLL_MS, tick) -- first, so one failed refresh doesn't stop the loop
@@ -774,6 +838,7 @@ local function tick(cx)
 			for _, tab in cx.session:tabs() do
 				if tab.pane == focused then
 					last_tab = tab.id
+					visit(tab.id)
 				end
 			end
 		end

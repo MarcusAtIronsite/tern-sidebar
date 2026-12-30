@@ -7,6 +7,7 @@
 /* Tern sizes the panel to its content at the sidebar's foot, so folding a session would
    slide every row down. Fill the sidebar instead. */
 #sidebar > .plugin-mount[data-plugin='tern-sidebar'] {
+	position: relative; /* back and forward sit above it */
 	flex: 1 1 auto;
 	min-height: 0;
 }

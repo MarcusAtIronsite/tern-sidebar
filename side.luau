@@ -6,7 +6,7 @@ type Tab = {
 	chat: boolean, ticket: string, ticket_title: string, pr: { number: number, title: string, state: string, badge: string, line: string }?,
 }
 type Group = { id: string, name: string, locked: boolean, collapsed: boolean, tabs: { Tab } }
-type Model = { groups: { Group }, usage: { id: string, cpu: string, memory: string, path: string? }? }
+type Model = { groups: { Group }, back: string, forward: string, usage: { id: string, cpu: string, memory: string, path: string? }? }
 
 local COLORS = { "red", "orange", "yellow", "green", "teal", "blue", "purple", "pink" }
 
@@ -260,6 +260,12 @@ local function build(ui, model: Model)
 	end
 	add(ui, "list", "", "div", "list") -- stays, so it keeps its scroll position
 	add(ui, "root", "list", "div", "chats")
+	add(ui, "nav", "", "div", "nav")
+	for _, id in { "back", "forward" } do
+		add(ui, "nav:" .. id, "nav", "button")
+		ui.icon("nav:" .. id, "chev-r")
+		ui.bind("nav:" .. id, "click")
+	end
 	for _, g in model.groups do
 		add(ui, "group:" .. g.id, "root", "div")
 		local head = "head:" .. g.id
@@ -326,6 +332,13 @@ local function draw(ui, model: Model)
 	end
 	fill(ui, model)
 	set_offsets(ui, model)
+	for id, to in { back = model.back, forward = model.forward } do
+		set_classes(ui, "nav:" .. id, "nav-go " .. id .. (if to == "" then " off" else ""))
+		local label = (if id == "back" then "Back" else "Forward") .. (if to == "" then "" else " to " .. to)
+		ui.attr("nav:" .. id, "aria-label", label)
+		ui.attr("nav:" .. id, "title", label)
+		ui.attr("nav:" .. id, "aria-disabled", if to == "" then "true" else "false")
+	end
 	fill_tip(ui)
 	for key, row in tabs do
 		if row.tab.active and key ~= shown then
@@ -736,7 +749,9 @@ return {
 	mount = draw,
 	update = draw,
 	event = function(ui, ev)
-		if ev.ev == "drop" then
+		if ev.key == "nav:back" or ev.key == "nav:forward" then
+			ui.send(ev.key, string.sub(ev.key, 5), "")
+		elseif ev.ev == "drop" then
 			drop_event(ui, ev)
 		elseif tabs[ev.key] then
 			tab_event(ui, ev, tabs[ev.key])
