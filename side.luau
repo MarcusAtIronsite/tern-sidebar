@@ -218,8 +218,7 @@ local function fill(ui, model: Model)
 			ui.text("label:" .. t.id, t.label)
 			set_classes(ui, "tk:" .. t.id, if t.ticket ~= "" then "tk on" else "tk")
 			ui.text("tkn:" .. t.id, "#" .. (string.match(t.ticket, "%d+$") or ""))
-			ui.attr("tk:" .. t.id, "aria-label", "Open ticket " .. t.ticket)
-			set_classes(ui, "df:" .. t.id, if t.pr then "df on" else "df")
+			ui.attr("tk:" .. t.id, "aria-label", (if t.pr then "Diff and ticket " else "Open ticket ") .. t.ticket)
 			set_classes(ui, "pr:" .. t.id, if t.pr then "pr on s-" .. t.pr.state .. " b-" .. t.pr.badge else "pr")
 			if t.pr then
 				draw_pr(ui, "pri:" .. t.id, t.pr.state)
@@ -301,13 +300,6 @@ local function build(ui, model: Model)
 			add(ui, "moon:" .. t.id, "dot:" .. t.id, "span", "moon")
 			ui.icon("moon:" .. t.id, "moon")
 			add(ui, "label:" .. t.id, key, "span", "label")
-			add(ui, "df:" .. t.id, key, "span")
-			ui.attr("df:" .. t.id, "role", "button")
-			ui.attr("df:" .. t.id, "aria-label", "Open the diff in Linear")
-			add(ui, "dfi:" .. t.id, "df:" .. t.id, "span", "df-icon")
-			ui.icon("dfi:" .. t.id, "diff")
-			add(ui, "dfn:" .. t.id, "df:" .. t.id, "span", "df-name")
-			ui.text("dfn:" .. t.id, "Diff")
 			add(ui, "tk:" .. t.id, key, "span")
 			ui.attr("tk:" .. t.id, "role", "button")
 			add(ui, "tkh:" .. t.id, "tk:" .. t.id, "span", "tk-logo")
@@ -509,9 +501,8 @@ local function open_sub(ui, i: number)
 end
 
 -- Tern's own menus have no submenus here, so this one is drawn to match them.
-local function show_menu(ui, key: string, row)
+local function show_menu(ui, key: string, row, items: { any }, target: string, place)
 	hide_menu(ui)
-	local items = menu_items(row)
 	menu = { key = key, items = items, sub = nil, focus = "mi:1" }
 	add(ui, "menu", "", "div", "menu")
 	ui.attr("menu", "role", "menu")
@@ -524,7 +515,7 @@ local function show_menu(ui, key: string, row)
 	add_items(ui, "menu", "mi:", items)
 	-- "modal", because only then does it take the keyboard from the terminal.
 	ui.layer("menu", "menu", { focus = "mi:1", trap = "modal" })
-	ui.anchor("menu", key, { side = "below", gap = 0, point = row_at })
+	ui.anchor("menu", target, place)
 end
 
 -- The next item up or down from the one in focus, skipping lines and disabled ones.
@@ -665,10 +656,16 @@ local function tab_event(ui, ev, row)
 	elseif ev.ev == "click" then
 		if ev.target == "close:" .. id then
 			ask_close(ui, ev.key, row)
-		elseif row.tab.pr and (ev.target == "df:" .. id or ev.target == "dfi:" .. id or ev.target == "dfn:" .. id) then
-			ui.send(ev.key, "diff", id .. "\ttern")
 		elseif row.tab.ticket ~= "" and (ev.target == "tk:" .. id or ev.target == "tkh:" .. id or ev.target == "tkn:" .. id) then
-			ui.send(ev.key, "ticket", id)
+			if row.tab.pr then
+				hide_tip(ui)
+				show_menu(ui, ev.key, row, {
+					{ id = "diff=tern", label = "Open diff in Tern" },
+					{ id = "ticket=browser", label = "Open ticket in browser" },
+				}, "tk:" .. id, { side = "below", gap = 4 })
+			else
+				ui.send(ev.key, "ticket", id)
+			end
 		elseif row.tab.pr and (ev.target == "pr:" .. id or ev.target == "pri:" .. id or ev.target == "prn:" .. id or ev.target == "prb:" .. id) then
 			ui.send(ev.key, "pr", id)
 		else
@@ -676,7 +673,7 @@ local function tab_event(ui, ev, row)
 		end
 	elseif ev.ev == "contextmenu" then
 		row_at = { ev.x, ev.y }
-		show_menu(ui, ev.key, row)
+		show_menu(ui, ev.key, row, menu_items(row), ev.key, { side = "below", gap = 0, point = row_at })
 	elseif ev.ev == "confirm" then
 		if ev.value == "confirm" then
 			ui.send(ev.key, "close", id)
