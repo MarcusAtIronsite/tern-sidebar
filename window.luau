@@ -169,8 +169,10 @@ local function chat_of(tab, panes)
 	return first
 end
 
+local PICTURES = { png = true, jpg = true, jpeg = true, gif = true, svg = true, webp = true }
+
 -- What the section under the list shows for the chat in front. An item's id says how to open it:
--- "pr", "ticket" or "url", and which.
+-- "pr", "ticket", "url" or "file", and which.
 local function section_of(tab, chat)
 	local prs, tickets = links.get(chat.pane)
 	local said_prs, said_tickets, urls = links.said(chat.pane, chat.cwd or "")
@@ -246,6 +248,22 @@ local function section_of(tab, chat)
 	end
 	group("prs", "Pull requests", add_prs({}, prs))
 	group("links", "Links", sites)
+	local files = {}
+	for _, file in links.files(chat.pane) do
+		if file.url then
+			table.insert(files, {
+				id = "url " .. file.url, label = if file.title ~= "" then file.title else "Artifact", icon = "globe", site = "claude.ai", hint = file.url,
+			})
+		else
+			local folder, name = string.match(file.path, "([^/]*)/([^/]+)$")
+			local kind = string.lower(string.match(name, "%.(%w+)$") or "")
+			table.insert(files, {
+				id = "file " .. file.path, label = name, site = folder, hint = short_path(file.path),
+				icon = if kind == "pdf" then "file-pdf" elseif PICTURES[kind] then "file-image" else "file",
+			})
+		end
+	end
+	group("files", "Files", files)
 	group("mentioned", "Mentioned", add_prs(add_tickets({}, said_tickets, said_prs), said_prs))
 	return { tab = tostring(tab.id), hidden = section.hidden, groups = groups }
 end
@@ -686,6 +704,30 @@ local function open_link(cx, tab, arg)
 	end
 end
 
+local PACKED = { zip = true, apk = true }
+
+local function open_file(cx, tab, arg)
+	local where, path = string.match(arg, "^(%a+) (/.+)$")
+	local chat = chat_of(tab, cx.session:panes())
+	if not path or not chat then
+		return
+	end
+	local kind = string.lower(string.match(path, "%.(%w+)$") or "")
+	if where == "finder" or PACKED[kind] then
+		tern.process.run({ "/usr/bin/open", "-R", path }, { timeout_ms = 5000 }, function() end)
+	elseif where ~= "tern" then
+		open_url(path) -- in the app for its kind
+	elseif kind == "html" or kind == "htm" then
+		local address = string.gsub(path, "[^%w%-%._~/]", function(c)
+			return string.format("%%%02X", string.byte(c))
+		end)
+		open_beside(cx, tab, chat.pane, "file://" .. address)
+	else
+		cx.layout:focus(chat.pane)
+		cx:open(path, "beside")
+	end
+end
+
 -- The link Tern's own "Copy link to chat" makes; that only works on the chat in front.
 local function copy_link(cx, tab)
 	local chat = chat_of(tab, cx.session:panes())
@@ -817,6 +859,7 @@ local on_tab = {
 	ticket = open_ticket,
 	diff = open_diff,
 	url = open_link,
+	file = open_file,
 	["d:fold"] = fold_section,
 	link = link_tab,
 	["copy-link"] = copy_link,

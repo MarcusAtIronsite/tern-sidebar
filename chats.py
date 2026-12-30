@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Finds the pull requests, tickets and links of each Claude chat, from Claude Code's own files.
+"""Finds the pull requests, tickets, links and files of each Claude chat, from Claude Code's own files.
 
 links.luau runs this with one PANE:PID:SESSION per chat; PID and SESSION (the last one known) may
-be empty. It prints {"chats": {pane: {session, prs, tickets, said_prs, said_tickets, links}},
-"titles": {ticket: title}}: what the chat worked on, what was only mentioned, and links Claude gave.
-The mentions and links are newest first. It only reads the chats, and only what is new since the last time: what it found so far is kept in
+be empty. It prints {"chats": {pane: {session, prs, tickets, said_prs, said_tickets, links, files}},
+"titles": {ticket: title}}: what the chat worked on, what was only mentioned, links Claude gave and files it made.
+The last four are newest first. It only reads the chats, and only what is new since the last time: what it found so far is kept in
 ~/Library/Caches/tern-sidebar.
 """
 import glob
@@ -13,11 +13,12 @@ import os
 import re
 import subprocess
 import sys
+from datetime import datetime
 
 CLAUDE = os.path.expanduser("~/.claude")
 CACHE = os.path.expanduser("~/Library/Caches/tern-sidebar")
 STATE = os.path.expanduser("~/Library/Application Support/Tern/daemon.state")
-VERSION = 2  # another one reads every chat again
+VERSION = 3  # another one reads every chat again
 
 SESSION = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z")
 TICKET = re.compile(r"[A-Z]+-\d+\Z")
@@ -30,7 +31,12 @@ LINK = re.compile(r"(?:\[([^\]\n]+)\]\()?(https?://[^\s<>\[\]\"'`|{}\\]+)")
 PULL = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)")
 SAID_PR = re.compile(r"\b(?:PR|pull request) #?(\d{1,6})\b")
 SAID_TICKET = re.compile(r"\b([A-Z]{2,6}-\d{1,6})\b")
-KEEP = 60  # of each kind of mention, and of links
+KINDS = r"(?:md|txt|rtf|pdf|html?|csv|tsv|xlsx?|docx?|pptx?|ipynb|sql|png|jpe?g|gif|svg|webp|mp4|mov|webm|mp3|wav|zip|apk)"
+MADE = re.compile(r"\." + KINDS + r"\Z", re.I)
+PATH = re.compile(r"(?<![\w/.:~-])((?:~|/[\w.@+-]+)/[^\s`\"'<>()\[\]|*:]*\." + KINDS + r")(?![\w/])", re.I)
+ARTIFACT = re.compile(r"https://claude\.ai/(?:[\w-]+/)*artifacts?/[\w-]+")
+PUBLISHED = re.compile(r"Published (.+?) at (https://claude\.ai/\S+)")
+KEEP = 60  # of each kind of mention, and of links and files
 # Linear tools that change a ticket. Reading one doesn't make it the chat's work.
 EDITS = {"CreateIssue", "UpdateIssue", "PostComment"}
 
@@ -93,6 +99,12 @@ def read_text(text, seen, links):
             add_last(seen["said_prs"], "#" + number, 1)
     for ticket in SAID_TICKET.findall(text):
         add_last(seen["said_tickets"], ticket, 1)
+    for path in PATH.findall(text):
+        path = os.path.expanduser(path)
+        if links:
+            add_last(seen["said_files"], path, 1)
+        elif path not in seen["said_files"]:
+            add_last(seen["your_files"], path, 1)
     if not links:
         return
     for title, url in LINK.findall(FENCE.sub("", text)):
@@ -104,11 +116,16 @@ def read_text(text, seen, links):
         if PULL.match(url) or re.match(r"https://linear\.(?:app/[^/]+/(?:issue|review)/|review/)", url):
             continue  # has a group of its own
         title = title.strip("*_` ") if title and not title.startswith("http") else ""
+        if ARTIFACT.match(url):
+            add_last(seen["artifacts"], url, title or seen["artifacts"].get(url, ""))
+            continue
         add_last(seen["links"], url, title or seen["links"].get(url, ""))
 
 
 def read_line(line, seen):
     entry = json.loads(line)
+    if not seen["start"] and entry.get("timestamp"):
+        seen["start"] = datetime.fromisoformat(entry["timestamp"].replace("Z", "+00:00")).timestamp()
     if entry.get("type") == "pr-link":
         repo, number = entry.get("prRepository"), entry.get("prNumber")
         if repo and number and "//github.com/" in entry.get("prUrl", "") and [repo, number] not in seen["prs"]:
@@ -124,11 +141,19 @@ def read_line(line, seen):
     for part in content if isinstance(content, list) else []:
         if part.get("type") == "tool_use":
             name = part["name"].split("__")
+            if name == ["Write"] and MADE.search(part["input"].get("file_path", "")):
+                add_last(seen["wrote"], part["input"]["file_path"], 1)
+            elif name == ["Artifact"]:
+                seen["publishing"].append(part["id"])
             if name[0] == "mcp" and name[-1] in EDITS and "linear" in part["name"].lower():
                 target = part["input"].get("issue") or part["input"].get("target") or {}
                 seen["pending"][part["id"]] = target.get("id", "") if isinstance(target, dict) else ""
         elif part.get("type") == "tool_result":
             text = text_of(part.get("content"))
+            if part.get("tool_use_id") in seen["publishing"]:
+                seen["publishing"].remove(part["tool_use_id"])
+                for path, url in PUBLISHED.findall(text):
+                    add_last(seen["artifacts"], url, seen["artifacts"].get(url) or os.path.basename(path))
             made = None
             for uuid, title, ticket in ISSUE.findall(text):
                 seen["ids"][uuid] = made = ticket
@@ -155,7 +180,8 @@ def read_chat(path):
     size = os.path.getsize(path)
     if not seen or seen.get("version") != VERSION or seen["at"] > size:
         seen = {"version": VERSION, "at": 0, "prs": [], "edited": [], "pending": {}, "ids": {}, "titles": {},
-                "said_prs": {}, "said_tickets": {}, "links": {}}
+                "said_prs": {}, "said_tickets": {}, "links": {},
+                "start": 0, "wrote": {}, "said_files": {}, "your_files": {}, "artifacts": {}, "publishing": []}
     if seen["at"] == size:
         return seen
     with open(path, "rb") as f:
@@ -164,8 +190,8 @@ def read_chat(path):
             if not line.endswith(b"\n"):
                 break  # still being written
             seen["at"] += len(line)
-            if b'"type":"text"' in line or b'"human"' in line or b'"pr-link"' in line or b"inear__" in line or b"identifier" in line or any(
-                p.encode() in line for p in seen["pending"]
+            if not seen["start"] or b'"Write"' in line or b'"Artifact"' in line or b'"type":"text"' in line or b'"human"' in line or b'"pr-link"' in line or b"inear__" in line or b"identifier" in line or any(
+                p.encode() in line for p in [*seen["pending"], *seen["publishing"]]
             ):
                 try:
                     read_line(line, seen)
@@ -176,6 +202,36 @@ def read_chat(path):
         json.dump(seen, f)
     os.replace(kept + ".new", kept)
     return seen
+
+
+def in_repo(path):
+    while len(path) > 1:
+        path = os.path.dirname(path)
+        if os.path.exists(path + "/.git"):
+            return True
+    return False
+
+
+def files_of(seen):
+    """The files a chat made for you, that are still there, newest first."""
+    found = {}
+    for path in {**seen["wrote"], **seen["said_files"]}:
+        if path.startswith((CLAUDE + "/", os.path.realpath(CLAUDE) + "/")):
+            continue  # memory and settings
+        said = path in seen["said_files"]
+        try:
+            stat = os.stat(path)
+        except OSError:
+            continue
+        if path in seen["wrote"]:
+            fits = said or not re.match(r"(?:/private)?/(?:tmp|var)/", path)
+        else:
+            # A file you named, or one that was there before, isn't Claude's; nor is one git put there.
+            fits = path not in seen["your_files"] and stat.st_birthtime >= seen["start"] > 0 and not in_repo(path)
+        if fits:
+            found.setdefault(os.path.realpath(path), (stat.st_mtime, path))
+    files = [{"path": path} for _, path in sorted(found.values(), reverse=True)]
+    return [{"url": url, "title": title} for url, title in reversed(seen["artifacts"].items())] + files
 
 
 def main():
@@ -193,7 +249,7 @@ def main():
         session = live or asleep.get(pane) or session
         if not SESSION.match(session):
             continue
-        prs, tickets, said_prs, said_tickets, links = [], [], {}, {}, {}
+        prs, tickets, said_prs, said_tickets, links, files = [], [], {}, {}, {}, []
         for path in sorted(glob.glob(CLAUDE + "/projects/*/" + session + ".jsonl")):
             seen = read_chat(path)
             prs += [p for p in seen["prs"] if p not in prs]
@@ -205,6 +261,7 @@ def main():
             said_prs.update(seen["said_prs"])
             said_tickets.update(seen["said_tickets"])
             links.update(seen["links"])
+            files += [f for f in files_of(seen) if f not in files]
         result[pane] = {
             "session": session,
             "prs": [{"repo": repo, "number": number} for repo, number in prs],
@@ -214,6 +271,7 @@ def main():
             ],
             "said_tickets": list(reversed(said_tickets)),
             "links": [{"url": url, "title": title} for url, title in reversed(links.items())],
+            "files": files,
         }
     json.dump({"chats": result, "titles": titles}, sys.stdout)
 

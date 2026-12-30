@@ -36,6 +36,7 @@ type Work = {
 	session: string, prs: { { repo: string, number: number } }, tickets: { string },
 	said_prs: { { repo: string, number: number } }, said_tickets: { string }, -- newest first
 	links: { { url: string, title: string } },
+	files: { { path: string?, url: string?, title: string? } }, -- a url for a published one
 }
 local SAID_MAX = 20 -- of each kind of mention
 local work: { [string]: Work } = {}
@@ -716,6 +717,11 @@ function M.stacks(pane: number): { { { pr: any, rail: { string } } } }
 		table.insert(stacks, rows)
 	end
 	return stacks
+end
+
+function M.files(pane: number): { { path: string?, url: string?, title: string? } }
+	local mine = work[tostring(pane)]
+	return if mine then mine.files else {}
 end
 
 function M.pr_at(url: string): any

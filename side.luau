@@ -8,7 +8,7 @@ type Tab = {
 	chat: boolean, prs: { Pr }, tickets: { Ticket }, -- the main ones first
 }
 type Group = { id: string, name: string, locked: boolean, collapsed: boolean, tabs: { Tab } }
-type Item = { id: string, label: string, state: string?, badge: string?, hint: string?, site: string?, diff: string?, number: string?, rail: { string }?, own: boolean? }
+type Item = { id: string, label: string, state: string?, badge: string?, hint: string?, site: string?, diff: string?, number: string?, rail: { string }?, own: boolean?, icon: string? }
 type Section = { tab: string, hidden: boolean, groups: { { id: string, name: string, folded: boolean, items: { Item } } } }
 type Model = { groups: { Group }, section: Section?, back: string, forward: string, usage: { id: string, cpu: string, memory: string, path: string? }? }
 
@@ -402,15 +402,16 @@ local WAYS = {
 	{ id = "tern", icon = "split", label = "Open in a split" },
 	{ id = "browser", icon = "arrow-diag", label = "Open in browser" },
 }
-local function add_ways(ui, row: string)
+local function add_ways(ui, row: string, file: boolean)
 	add(ui, row .. ":ways", row, "span", "ways")
 	for _, way in WAYS do
 		local key = row .. ":" .. way.id
 		add(ui, key, row .. ":ways", "span", "way")
 		ui.icon(key, way.icon)
 		ui.attr(key, "role", "button")
-		ui.attr(key, "aria-label", way.label)
-		ui.attr(key, "title", way.label)
+		local label = if file and way.id == "browser" then "Open in its app" else way.label
+		ui.attr(key, "aria-label", label)
+		ui.attr(key, "title", label)
 	end
 end
 
@@ -483,18 +484,18 @@ local function build_section(ui, sec: Section?)
 				end
 				add(ui, row .. ":n", row, "span", "sec-num")
 				add(ui, row .. ":v", row, "span", "sec-label")
-				add_ways(ui, row)
+				add_ways(ui, row, false)
 				continue
 			end
 			add(ui, row .. ":i", row, "span")
 			if string.sub(item.id, 1, 7) == "ticket " then
 				ui.svg(row .. ":i", LINEAR)
-			elseif string.sub(item.id, 1, 4) == "url " then
-				ui.icon(row .. ":i", "link")
+			elseif not item.state then
+				ui.icon(row .. ":i", item.icon or "link")
 			end
 			add(ui, row .. ":v", row, "span", "sec-label")
 			add(ui, row .. ":s", row, "span", "sec-site")
-			add_ways(ui, row)
+			add_ways(ui, row, string.sub(item.id, 1, 5) == "file ")
 		end
 	end
 end
@@ -1016,7 +1017,11 @@ local function section_event(ui, ev)
 			local where = if ev.target == ev.key .. ":tern" then "tern" else "browser"
 			ui.send(ev.key, kind, section.tab .. "\t" .. where .. " " .. which)
 		elseif ev.ev == "contextmenu" then
-			local items = open_items(kind, if kind == "pr" then "PR" elseif kind == "url" then "link" else "ticket", which)
+			local items = if kind == "file" then {
+				{ id = "file=tern " .. which, label = "Open in a split" },
+				{ id = "file=browser " .. which, label = "Open in its app" },
+				{ id = "file=finder " .. which, label = "Show in Finder" },
+			} else open_items(kind, if kind == "pr" then "PR" elseif kind == "url" then "link" else "ticket", which)
 			if kind == "pr" or item.diff then
 				add_diff(items, item.diff or which)
 			end
