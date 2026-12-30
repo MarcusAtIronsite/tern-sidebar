@@ -46,6 +46,10 @@
 	width: 18px;
 	height: 18px;
 }
+.nav-go.settings .ico {
+	width: 16px;
+	height: 16px;
+}
 .nav-go.back .ico {
 	transform: rotate(180deg);
 }

@@ -1,0 +1,159 @@
+/* Tern gives a plugin's window no card of its own. */
+.shade {
+	position: fixed;
+	inset: 0;
+	display: grid;
+	place-items: center;
+	background: rgb(0 0 0 / 35%);
+	animation: settings-shade 0.15s var(--ease);
+}
+@keyframes settings-shade {
+	from {
+		opacity: 0;
+	}
+}
+.box {
+	border-radius: 14px;
+	background: var(--modal-fill);
+	backdrop-filter: var(--modal-filter);
+	box-shadow: var(--modal-shadow);
+	display: flex;
+	flex-direction: column;
+	width: 380px;
+	padding: 14px;
+	color: var(--t1);
+	font-size: 13px;
+}
+.top {
+	display: flex;
+	align-items: center;
+	height: 26px;
+	margin-bottom: 8px;
+	padding: 0 2px 0 8px;
+}
+.title {
+	flex: 1;
+	font-size: 14px;
+	font-weight: 600;
+}
+.close {
+	display: grid;
+	place-items: center;
+	width: 24px;
+	height: 24px;
+	padding: 0;
+	border: 0;
+	border-radius: 6px;
+	background: transparent;
+	color: var(--t3);
+}
+.close:hover {
+	background: var(--fill-3);
+	color: var(--t1);
+}
+.close .ico {
+	display: block;
+	width: 12px;
+	height: 12px;
+}
+.line {
+	display: flex;
+	align-items: center;
+	gap: 16px;
+	width: 100%;
+	min-height: 34px;
+	padding: 6px 8px;
+	border: 0;
+	border-radius: 8px;
+	background: transparent;
+	color: var(--t1);
+	font-size: 13px;
+	text-align: left;
+}
+button.line:hover {
+	background: color-mix(in srgb, var(--t1) 5%, transparent);
+}
+.text {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	pointer-events: none;
+}
+.hint {
+	color: var(--t3);
+	font-size: 12px;
+	line-height: 16px;
+}
+.rule {
+	height: 1px;
+	margin: 8px;
+	background: var(--l1);
+}
+.groups {
+	display: flex;
+	flex-direction: column;
+	padding-left: 16px;
+	transition: opacity 0.2s var(--ease);
+}
+.groups.off {
+	opacity: 0.4;
+	pointer-events: none;
+}
+.groups .line {
+	min-height: 30px;
+	padding: 4px 8px;
+	color: var(--t2);
+}
+.track {
+	flex: none;
+	position: relative;
+	width: 30px;
+	height: 18px;
+	border-radius: 9px;
+	background: color-mix(in srgb, var(--t1) 18%, transparent);
+	pointer-events: none;
+	transition: background-color 0.2s var(--ease);
+}
+.knob {
+	position: absolute;
+	top: 2px;
+	left: 2px;
+	width: 14px;
+	height: 14px;
+	border-radius: 50%;
+	background: #fff;
+	transition: transform 0.2s var(--out);
+}
+.line.on .track {
+	background: #3b82f6;
+}
+.line.on .knob {
+	transform: translateX(12px);
+}
+.pick {
+	flex: none;
+	display: flex;
+	gap: 2px;
+	padding: 2px;
+	border-radius: 8px;
+	background: color-mix(in srgb, var(--t1) 8%, transparent);
+}
+.way {
+	height: 24px;
+	padding: 0 10px;
+	border: 0;
+	border-radius: 6px;
+	background: transparent;
+	color: var(--t2);
+	font-size: 12px;
+	font-weight: 500;
+}
+.way:hover {
+	color: var(--t1);
+}
+.way.on {
+	background: color-mix(in srgb, var(--t1) 16%, transparent);
+	color: var(--t1);
+}

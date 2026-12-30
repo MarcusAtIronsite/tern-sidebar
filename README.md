@@ -12,6 +12,7 @@ A [Tern](https://stencil.so/tern) plugin that replaces Tern's list of tabs in th
 - The drawer under the list: the tickets, pull requests, links and files of the chat in front. See [The drawer](#the-drawer).
 - A tab's color goes on its name, blue dot and working dots
 - The arrows above the list, or ⌃⌥[ and ⌃⌥], go back and forward through the tabs you were on, like a browser. Closed tabs are skipped. The history starts over when Tern or the plugin restarts.
+- The gear next to them opens the settings: whether a click on a link opens a split or your browser, whether PR links go to Linear's diff instead of GitHub (off at first; the right-click menus still have both), and which groups the drawer has, or none at all. Also in the command palette, as **Sidebar settings**.
 - Click a row to go to its tab, or a session's name to fold it. A session's name stays at the top while you scroll through its tabs, and going to a tab that is out of view scrolls to it. A folded session keeps its dot if something inside is unread.
 - Drag a tab to reorder it, or into another session. Dropping it on a session's name puts it first there.
 - Drag a split onto a tab to join it, or onto a session's name to give it its own tab there.
@@ -50,7 +51,7 @@ The link above is the chat's main one. `chats.py` adds the others the chat worke
 - PRs that Claude Code itself recorded for the chat
 - the tickets of those PRs, and tickets that Claude created, changed or commented on
 
-A PR or ticket that was only mentioned isn't counted; it is under **Mentioned** in the drawer. In a list, a click opens the item in your browser, and its submenu has the other ways. `none` in **Link PR or ticket…** hides these too.
+A PR or ticket that was only mentioned isn't counted; it is under **Mentioned** in the drawer. In a list, a click opens the item the way the settings say, and its submenu has the other ways. `none` in **Link PR or ticket…** hides these too.
 
 It runs every 5 seconds while a chat works, else once a minute, and reads only what is new. What it found is kept in `~/Library/Caches/tern-sidebar`, which is safe to delete. A sleeping chat's file is looked up in Tern's own `daemon.state`; that isn't a documented format, so a Tern update could break it for chats that haven't been awake since the plugin was installed.
 
@@ -66,9 +67,9 @@ The drawer under the list follows the tab you are in. Click its top edge to clos
 - **Files**: documents, images, spreadsheets and the like that Claude wrote, or named and that were created during the chat, and pages it published on claude.ai. Newest first. Code, Claude's memory and settings, scratch files it never named, files you named first, and deleted ones are left out.
 - **Mentioned**, folded at first: tickets and PRs that came up in what you or Claude wrote. A PR given only as a number, like "PR #123", is taken to be in the chat's own repo. At most 20 of each.
 
-An item under the pointer has two buttons: a split next to the chat, and your browser. A click on the rest of it opens your browser too. Right-click it for a PR's diff. A file opens in the app for its kind instead of the browser (a zip or apk is shown in Finder), and its right-click menu has **Show in Finder**.
+If a split of the tab already has it, that one comes to the front instead of a second one opening. An item under the pointer has two buttons: a split next to the chat, and your browser. A click on the rest of it does the one from the settings, your browser at first. Right-click it for a PR's diff. A file opens in the app for its kind instead of the browser (a zip or apk is shown in Finder), and its right-click menu has **Show in Finder**.
 
-Clicking the PR icon opens your browser. Right-click > **PR #123** or **SW-1234** lets you choose between your browser and Tern, a split next to the chat: PRs in Tern's own GitHub view, tickets and diffs in Tern's browser, which needs its own sign-in to Linear. The diff is in the ticket's menu, or in the PR's if there is no ticket.
+Clicking the PR icon opens your browser, or a split if the settings say so. Right-click > **PR #123** or **SW-1234** lets you choose between your browser and Tern, a split next to the chat: PRs in Tern's own GitHub view, tickets and diffs in Tern's browser, which needs its own sign-in to Linear. The diff is in the ticket's menu, or in the PR's if there is no ticket.
 
 ## Following Claude into a worktree
 
@@ -114,6 +115,7 @@ Then start a new chat. Claude asks before it enters a worktree outside the repo'
 | `chats.py` | Finds the PRs, tickets, links and files of each chat, in Claude Code's files |
 | `window.luau` | Reads tabs, panes and agents once a second, keeps unread marks and folds, acts on clicks |
 | `links.luau` | Works out each chat's PR and ticket, and asks GitHub about the PRs |
+| `settings.luau`, `settings.css` | The settings window |
 | `side.luau` | Draws the rows and the right-click menus |
 | `side.css` | How it looks |
 | `claude/tern-worktree.py` | The Claude Code hook above |

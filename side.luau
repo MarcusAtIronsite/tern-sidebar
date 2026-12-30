@@ -296,6 +296,11 @@ local function build(ui, model: Model)
 	add(ui, "list", "", "div", "list") -- stays, so it keeps its scroll position
 	add(ui, "root", "list", "div", "chats")
 	add(ui, "nav", "", "div", "nav")
+	add(ui, "nav:settings", "nav", "button", "nav-go settings")
+	ui.icon("nav:settings", "gear")
+	ui.bind("nav:settings", "click")
+	ui.attr("nav:settings", "aria-label", "Sidebar settings")
+	ui.attr("nav:settings", "title", "Sidebar settings")
 	for _, id in { "back", "forward" } do
 		add(ui, "nav:" .. id, "nav", "button")
 		ui.icon("nav:" .. id, "chev-r")
@@ -397,7 +402,7 @@ local section_shape = ""
 local section_items: { [string]: Item } = {} -- by row key
 
 -- The two buttons at the end of a row, seen while the pointer is on it. A click anywhere else on
--- the row does the same as the second.
+-- the row does the one from the settings.
 local WAYS = {
 	{ id = "tern", icon = "split", label = "Open in a split" },
 	{ id = "browser", icon = "arrow-diag", label = "Open in browser" },
@@ -591,18 +596,18 @@ local function add_diff(items: { any }, which: string?)
 	table.move(open_items("diff", "diff", which), 1, 2, #items + 1, items)
 end
 
--- One item for each, which opens it in your browser; its submenu has the other ways. Without
+-- One item for each, which opens it the way the settings say; its submenu has the other ways. Without
 -- `ways` it has none, for lists that are a submenu already.
 local function pr_list(t: Tab, ways: boolean): { any }
 	local items = {}
 	for _, pr in t.prs do
 		local open = nil
 		if ways then
-			open = open_items("pr", "PR", pr.url)
+			open = open_items("github", "PR", pr.url)
 			add_diff(open, pr.url)
 		end
 		table.insert(items, {
-			id = "pr=browser " .. pr.url, label = "#" .. pr.number .. " " .. pr.title,
+			id = "pr=default " .. pr.url, label = "#" .. pr.number .. " " .. pr.title,
 			logo = PR_ICONS[pr.state], tone = "s-" .. pr.state, items = open,
 		})
 	end
@@ -622,7 +627,7 @@ local function ticket_list(t: Tab, ways: boolean): { any }
 				end
 			end
 		end
-		table.insert(items, { id = "ticket=browser " .. ticket.id, label = named(ticket), logo = LINEAR, items = open })
+		table.insert(items, { id = "ticket=default " .. ticket.id, label = named(ticket), logo = LINEAR, items = open })
 	end
 	return items
 end
@@ -667,7 +672,7 @@ local function menu_items(row): { any }
 	if #t.prs > 1 then
 		table.insert(items, { label = #t.prs .. " PRs", logo = GITHUB, items = pr_list(t, false) })
 	elseif pr then
-		local open = open_items("pr", "PR")
+		local open = open_items("github", "PR")
 		if #t.tickets ~= 1 then
 			add_diff(open) -- no ticket menu to hold it
 		end
@@ -1014,14 +1019,14 @@ local function section_event(ui, ev)
 	elseif item and tabs[tab] then
 		local kind, which = string.match(item.id, "^(%a+) (.+)$")
 		if ev.ev == "click" then
-			local where = if ev.target == ev.key .. ":tern" then "tern" else "browser"
+			local where = if ev.target == ev.key .. ":tern" then "tern" elseif ev.target == ev.key .. ":browser" then "browser" else "default"
 			ui.send(ev.key, kind, section.tab .. "\t" .. where .. " " .. which)
 		elseif ev.ev == "contextmenu" then
 			local items = if kind == "file" then {
 				{ id = "file=tern " .. which, label = "Open in a split" },
 				{ id = "file=browser " .. which, label = "Open in its app" },
 				{ id = "file=finder " .. which, label = "Show in Finder" },
-			} else open_items(kind, if kind == "pr" then "PR" elseif kind == "url" then "link" else "ticket", which)
+			} else open_items(if kind == "pr" then "github" else kind, if kind == "pr" then "PR" elseif kind == "url" then "link" else "ticket", which)
 			if kind == "pr" or item.diff then
 				add_diff(items, item.diff or which)
 			end
@@ -1051,7 +1056,7 @@ return {
 	mount = draw,
 	update = draw,
 	event = function(ui, ev)
-		if ev.key == "nav:back" or ev.key == "nav:forward" then
+		if string.sub(ev.key, 1, 4) == "nav:" then
 			ui.send(ev.key, string.sub(ev.key, 5), "")
 		elseif ev.ev == "drop" then
 			drop_event(ui, ev)

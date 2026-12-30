@@ -19,6 +19,15 @@ local drafts: { [string]: boolean } = tern.kv.get("drafts") or {}
 -- The section under the list: hidden or not, and which of its groups are folded.
 local section: { hidden: boolean, folded: { [string]: boolean } } = tern.kv.get("section")
 	or { hidden = false, folded = { mentioned = true } }
+-- From the settings window. `open` is what a click on a link does, "tern" (a split) or "browser";
+-- `off` has the drawer's groups that are turned off.
+-- `linear` sends pull requests to Linear's diff.
+local settings: { open: string, drawer: boolean, linear: boolean?, off: { [string]: boolean } } = tern.kv.get("settings")
+	or { open = "browser", drawer = true, off = {} }
+local GROUPS = {
+	{ "tickets", "Tickets" }, { "stack", "PR stacks" }, { "prs", "Pull requests" },
+	{ "links", "Links" }, { "files", "Files" }, { "mentioned", "Mentioned" },
+}
 local last_tab: number? = nil
 local last_model = ""
 
@@ -179,6 +188,9 @@ local function section_of(tab, chat)
 	local groups = {}
 	local listed = {}
 	local function group(id: string, name: string, all: { any })
+		if settings.off[string.match(id, "^%a+")] then
+			return
+		end
 		local items = {}
 		for _, item in all do
 			if not listed[item.id] then -- the same one twice would take the whole panel down
@@ -229,7 +241,7 @@ local function section_of(tab, chat)
 		})
 	end
 	group("tickets", "Tickets", add_tickets({}, tickets, prs))
-	local stacks = links.stacks(chat.pane)
+	local stacks = if settings.off.stack then {} else links.stacks(chat.pane) -- or the chat's own go under Pull requests
 	for i, stack in stacks do
 		local items = {}
 		for _, row in stack do
@@ -325,7 +337,7 @@ local function build(cx)
 			front, front_tab = chat_of(tab, panes), tab
 		end
 	end
-	links.update(chats, front and front.pane, refresh)
+	links.update(chats, if front and settings.drawer then front.pane else nil, refresh)
 
 	local groups, by_id = {}, {}
 	for _, s in cx.sessions:list() do
@@ -368,7 +380,7 @@ local function build(cx)
 	end
 	local back, ahead = trail_step(tabs, -1), trail_step(tabs, 1)
 	return {
-		groups = groups, usage = usage, section = if front then section_of(front_tab, front) else nil,
+		groups = groups, usage = usage, section = if front and settings.drawer then section_of(front_tab, front) else nil,
 		back = if back then label_of(back) else "", forward = if ahead then label_of(ahead) else "",
 	}
 end
@@ -603,8 +615,13 @@ local function open_url(url: string)
 	tern.process.run({ "/usr/bin/open", url }, { timeout_ms = 5000 }, function() end)
 end
 
--- `arg` is "tern" for a split next to the chat, else it is your browser, then which pull request
--- or ticket; without that, the chat's first.
+-- A plain click says no way, or "default": then it is the one from the settings.
+local function way_of(where: string?): string
+	return if where == nil or where == "" or where == "default" then settings.open else where
+end
+
+-- `arg` is "tern" for a split next to the chat, "browser" or "default", then which pull request or
+-- ticket; without that, the chat's first.
 local function chosen(cx, tab, arg: string, tickets: boolean): (any, string, any)
 	local where, which = string.match(arg, "^(%a*) ?(.*)$")
 	local chat = chat_of(tab, cx.session:panes())
@@ -612,20 +629,20 @@ local function chosen(cx, tab, arg: string, tickets: boolean): (any, string, any
 		if which ~= "" then
 			local item = if tickets then { id = which } else links.pr_at(which)
 			if item then
-				return chat, where or "", item
+				return chat, way_of(where), item
 			end
 		else
 			local prs, its = links.get(chat.pane)
 			local item = if tickets then its[1] else prs[1]
 			if item then
-				return chat, where or "", item
+				return chat, way_of(where), item
 			end
 		end
 	end
 	return nil, "", nil
 end
 
-local function open_pr(cx, tab, arg)
+local function open_github(cx, tab, arg)
 	local chat, where, pr = chosen(cx, tab, arg, false)
 	if not chat then
 		return
@@ -644,22 +661,83 @@ local function open_pr(cx, tab, arg)
 	cx:open(pr.url) -- Tern's own GitHub view, which signs in with gh
 end
 
--- The browser split each page was opened in. Linear changes a page's address once it loads,
--- so the address can't tell.
-local opened: { [string]: number } = {}
+-- The browser split each page was opened in. Linear changes a page's address once it loads, or
+-- asks you to sign in first, so the address alone can't always tell.
+local opened: { [string]: number } = tern.kv.get("opened") or {}
 
-local function open_beside(cx, tab, chat: number, url: string)
-	for _, p in panes_of(cx, tab.id) do
-		if p.pane == opened[url] then
-			cx.layout:focus(p.pane)
-			return
+local function remember(cx, url: string, pane: number)
+	local open = {}
+	for _, p in cx.session:panes() do
+		open[p.pane] = true
+	end
+	for other, at in opened do
+		if not open[at] then
+			opened[other] = nil
 		end
+	end
+	opened[url] = pane
+	tern.kv.set("opened", opened)
+end
+
+local function plain(url: string): string
+	return (string.gsub(string.gsub(string.gsub(url, "#.*$", ""), "/$", ""), "^file:///private/", "file:///"))
+end
+
+local function host_of(url: string): string
+	return string.match(url, "^%a+://([^/?]+)") or ""
+end
+
+-- Whether a split showing `at` already has the page `url`. `title` is the pull request's: Linear
+-- makes a review's address from it, cut short, and an id.
+local function same_page(at: string, url: string, title: string?): boolean
+	at, url = plain(at), plain(url)
+	if at == url then
+		return true
+	end
+	local ticket = string.match(url, "^https://linear%.app/[^/]+/issue/(%u+%-%d+)")
+	if ticket then
+		return string.match(at, "^https://linear%.app/[^/]+/issue/(%u+%-%d+)") == ticket
+	elseif string.find(url, "^https://linear%.review/") then
+		local name = string.match(at, "^https://linear%.app/[^/]+/review/([^/?]+)%-%x+")
+		if not name or not title then
+			return false
+		end
+		local whole = string.gsub(string.gsub(string.lower(title), "[^%w%s%-]", ""), "%s+", "-")
+		return #name >= math.min(20, #whole) and string.sub(whole, 1, #name) == name
+	end
+	return string.find(url, "^https://github%.com/.+/pull/%d+$") ~= nil and string.sub(at, 1, #url + 1) == url .. "/"
+end
+
+-- The split of this tab that already has a page, if one does.
+local function open_already(cx, tab, url: string, title: string?): number?
+	local linear = string.find(url, "^https://linear%.") ~= nil
+	local before = nil
+	for _, p in panes_of(cx, tab.id) do
+		local at = if p.kind == "browser" then p.url or "" else nil
+		if at and same_page(at, url, title) then
+			return p.pane
+		elseif at and p.pane == opened[url] then
+			-- Still loading or signing in, or the site moved it; but not once you went elsewhere.
+			local elsewhere = if linear then string.find(at, "^https://linear%.app/[^/]+/%a+/[^/]") ~= nil
+					and string.find(at, "/login") == nil
+				else host_of(at) ~= "" and host_of(at) ~= host_of(url)
+			before = if elsewhere then nil else p.pane
+		end
+	end
+	return before
+end
+
+local function open_beside(cx, tab, chat: number, url: string, title: string?)
+	local there = open_already(cx, tab, url, title)
+	if there then
+		cx.layout:focus(there)
+		return
 	end
 	cx.layout:focus(chat)
 	cx.browser:call({ op = "open", owner = chat, url = url, how = "beside" }):next(function(result, err, later)
 		local block = result and result.ok and result.ok.block
 		if block then
-			opened[url] = block
+			remember(later or cx, url, block)
 		end
 		if later and block then
 			later.browser:call({ op = "release", block = block }) -- yours from here, not the plugin's
@@ -688,7 +766,7 @@ local function open_diff(cx, tab, arg)
 	end
 	local url = string.gsub(pr.url, "^https://github%.com/", "https://linear.review/")
 	if where == "tern" then
-		open_beside(cx, tab, chat.pane, url)
+		open_beside(cx, tab, chat.pane, url, pr.title)
 	else
 		open_url(url)
 	end
@@ -697,7 +775,7 @@ end
 local function open_link(cx, tab, arg)
 	local where, url = string.match(arg, "^(%a+) (https?://.+)$")
 	local chat = chat_of(tab, cx.session:panes())
-	if where == "tern" and chat then
+	if url and way_of(where) == "tern" and chat then
 		open_beside(cx, tab, chat.pane, url)
 	elseif url then
 		open_url(url)
@@ -715,7 +793,7 @@ local function open_file(cx, tab, arg)
 	local kind = string.lower(string.match(path, "%.(%w+)$") or "")
 	if where == "finder" or PACKED[kind] then
 		tern.process.run({ "/usr/bin/open", "-R", path }, { timeout_ms = 5000 }, function() end)
-	elseif where ~= "tern" then
+	elseif way_of(where) ~= "tern" then
 		open_url(path) -- in the app for its kind
 	elseif kind == "html" or kind == "htm" then
 		local address = string.gsub(path, "[^%w%-%._~/]", function(c)
@@ -723,8 +801,24 @@ local function open_file(cx, tab, arg)
 		end)
 		open_beside(cx, tab, chat.pane, "file://" .. address)
 	else
+		local real = string.gsub(path, "^/private/", "/")
+		for _, p in panes_of(cx, tab.id) do
+			if p.path and p.kind ~= "git" and string.gsub(p.path, "^/private/", "/") == real then
+				cx.layout:focus(p.pane)
+				return
+			end
+		end
 		cx.layout:focus(chat.pane)
 		cx:open(path, "beside")
+	end
+end
+
+-- A click on a pull request, and its buttons. The menus name GitHub and the diff apart.
+local function open_pr(cx, tab, arg)
+	if settings.linear then
+		open_diff(cx, tab, arg)
+	else
+		open_github(cx, tab, arg)
 	end
 end
 
@@ -856,6 +950,7 @@ local on_tab = {
 	read = mark_read,
 	rename = rename_tab,
 	pr = open_pr,
+	github = open_github,
 	ticket = open_ticket,
 	diff = open_diff,
 	url = open_link,
@@ -938,13 +1033,72 @@ local on_session = {
 	end,
 }
 
+local SETTINGS = "settings"
+local settings_open = false
+
+local function settings_model()
+	local groups = {}
+	for _, group in GROUPS do
+		table.insert(groups, { id = group[1], name = group[2], on = not settings.off[group[1]] })
+	end
+	return { open = settings.open, linear = settings.linear == true, drawer = settings.drawer, groups = groups }
+end
+
+local function show_settings()
+	if settings_open then
+		return
+	end
+	settings_open = true
+	tern.ui.mount(SETTINGS, {
+		ui = "settings",
+		slot = "overlay.modal",
+		model = settings_model(),
+		event = function(ev, cx)
+			local key, value = string.match(ev.value, "^(%a+)=?(%a*)$")
+			if ev.ev ~= "set" or not key then
+				return
+			elseif key == "close" then
+				settings_open = false
+				tern.ui.unmount(SETTINGS)
+				return
+			elseif key == "open" then
+				settings.open = value
+			elseif key == "linear" then
+				settings.linear = not settings.linear
+			elseif key == "drawer" then
+				settings.drawer = not settings.drawer
+			elseif key == "group" then
+				settings.off[value] = if settings.off[value] then nil else true
+			end
+			tern.kv.set("settings", settings)
+			tern.ui.update(SETTINGS, settings_model())
+			refresh(cx)
+		end,
+		closed = function(reason, err)
+			settings_open = false
+			if err then
+				print("settings closed", reason, err)
+			end
+		end,
+	})
+end
+
+tern.command({
+	id = "settings", title = "Sidebar settings", description = "Where links open, and what the drawer shows",
+	icon = "gear", group = "Tabs",
+	run = show_settings,
+})
+
 tern.ui.mount(MOUNT, {
 	ui = "side",
 	slot = "sidebar.panel",
 	model = { groups = {} },
 	-- `value` is a tab, pane or session id, then a tab character and an argument for some.
 	event = function(ev, cx)
-		if ev.ev == "back" or ev.ev == "forward" then
+		if ev.ev == "settings" then
+			show_settings()
+			return
+		elseif ev.ev == "back" or ev.ev == "forward" then
 			travel(cx, if ev.ev == "back" then -1 else 1)
 			refresh(cx)
 			return
