@@ -28,7 +28,12 @@ local git_at, github_at = 0, 0
 local git_busy, github_busy = false, false
 
 -- What chats.py found, by pane id, and each chat's session, for when Tern no longer says.
-type Work = { session: string, prs: { { repo: string, number: number } }, tickets: { string } }
+type Work = {
+	session: string, prs: { { repo: string, number: number } }, tickets: { string },
+	said_prs: { { repo: string, number: number } }, said_tickets: { string }, -- newest first
+	links: { { url: string, title: string } },
+}
+local SAID_MAX = 20 -- of each kind of mention
 local work: { [string]: Work } = {}
 local sessions: { [string]: string } = tern.kv.get("chat_sessions") or {}
 local chats_at, chats_busy, chats_asked = 0, false, ""
@@ -381,8 +386,23 @@ local function all_links(pane: string): { Link }
 	return all
 end
 
--- Called on every refresh with the chats there are: { pane, pid, cwd, title, busy }.
-function M.update(chats, refresh)
+-- The pull requests a chat only mentions. One given as just a number is taken to be in its repo.
+local function said_links(pane: string, cwd: string): { Link }
+	local all = {}
+	local mine = work[pane]
+	local here = repos[cwd] and repos[cwd].repo or (mine and mine.prs[1] and mine.prs[1].repo)
+	for _, pr in if mine then mine.said_prs else {} do
+		local repo = if pr.repo ~= "" then pr.repo else here
+		if repo and #all < SAID_MAX then
+			table.insert(all, { kind = "said", repo = repo, pr = pr.number })
+		end
+	end
+	return all
+end
+
+-- Called on every refresh with the chats there are: { pane, pid, cwd, title, busy }. `front` is
+-- the one whose mentions are shown, so GitHub isn't asked about the others'.
+function M.update(chats, front: number?, refresh)
 	local now = os.time()
 	local worked, who = false, {}
 	for _, chat in chats do
@@ -404,12 +424,19 @@ function M.update(chats, refresh)
 		chats_at, chats_asked = now, names
 		read_chats(chats, refresh)
 	end
-	local wanted, keys = {}, {}
+	local wanted, keys, new = {}, {}, false
 	for _, chat in chats do
-		for _, link in all_links(chat.pane) do
+		local all = all_links(chat.pane)
+		if chat.pane == tostring(front) then
+			table.move(said_links(chat.pane, chat.cwd), 1, SAID_MAX, #all + 1, all)
+		end
+		for _, link in all do
 			local key, query = request(link)
-			local settled = key and link.kind == "chat" and found[key] and found[key].state == "merged"
+			local pr = key and found[key]
+			local settled = if link.kind == "said" then pr == false or (pr and (pr.state == "merged" or pr.state == "closed"))
+				else link.kind == "chat" and pr and pr.state == "merged"
 			if key and not settled and not wanted[key] then
+				new = new or pr == nil
 				wanted[key] = { query = query, link = link }
 				table.insert(keys, key)
 			end
@@ -417,7 +444,7 @@ function M.update(chats, refresh)
 	end
 	table.sort(keys)
 	local all = table.concat(keys, "\n")
-	if #keys > 0 and not github_busy and (all ~= asked or now - github_at >= GITHUB_S) then
+	if #keys > 0 and not github_busy and ((new and all ~= asked) or now - github_at >= GITHUB_S) then
 		asked = all
 		read_github(wanted, refresh)
 	end
@@ -473,6 +500,37 @@ function M.get(pane: number): ({ any }, { { id: string, title: string } })
 		end
 	end
 	return prs, tickets
+end
+
+-- What else came up in a chat: pull requests and tickets it didn't work on, and Claude's links.
+function M.said(pane: number, cwd: string): ({ any }, { { id: string, title: string } }, { { url: string, title: string } })
+	local name = tostring(pane)
+	local mine = work[name]
+	if not mine then
+		return {}, {}, {}
+	end
+	local seen = {}
+	local prs, tickets = M.get(pane)
+	for _, pr in prs do
+		seen[pr.url] = true
+	end
+	for _, ticket in tickets do
+		seen[ticket.id] = true
+	end
+	prs, tickets = {}, {}
+	for _, link in said_links(name, cwd) do
+		local pr = found[request(link) :: string]
+		if pr and not seen[pr.url] then
+			seen[pr.url] = true
+			table.insert(prs, pr)
+		end
+	end
+	for _, ticket in mine.said_tickets do
+		if #tickets < SAID_MAX and not seen[ticket] and string.find(ticket, "^" .. TEAM .. "%-") then
+			table.insert(tickets, { id = ticket, title = titles[ticket] or "" })
+		end
+	end
+	return prs, tickets, mine.links
 end
 
 function M.ticket_url(ticket: string): string

@@ -16,6 +16,9 @@ local folders: { [string]: string } = tern.kv.get("folders") or {}
 -- Chats with an unsent message, by pane id. Kept because a sleeping chat can't be read:
 -- it holds on to what it showed last. Only whether there is one, never its text.
 local drafts: { [string]: boolean } = tern.kv.get("drafts") or {}
+-- The section under the list: hidden or not, and which of its groups are folded.
+local section: { hidden: boolean, folded: { [string]: boolean } } = tern.kv.get("section")
+	or { hidden = false, folded = { mentioned = true } }
 local last_tab: number? = nil
 local last_model = ""
 
@@ -166,6 +169,63 @@ local function chat_of(tab, panes)
 	return first
 end
 
+-- What the section under the list shows for the chat in front. An item's id says how to open it:
+-- "pr", "ticket" or "url", and which.
+local function section_of(tab, chat)
+	local prs, tickets = links.get(chat.pane)
+	local said_prs, said_tickets, urls = links.said(chat.pane, chat.cwd or "")
+	local groups = {}
+	local function group(id: string, name: string, items: { any })
+		if #items > 0 then
+			table.insert(groups, { id = id, name = name, folded = section.folded[id] == true, items = items })
+		end
+	end
+	local function add_prs(items, list)
+		for _, pr in list do
+			table.insert(items, {
+				id = "pr " .. pr.url, label = "#" .. pr.number .. " " .. pr.title, state = pr.state, badge = pr.badge, hint = pr.line,
+			})
+		end
+		return items
+	end
+	local function add_tickets(items, list, its_prs)
+		for _, ticket in list do
+			local diff = nil
+			for _, pr in its_prs do
+				diff = diff or (pr.ticket == ticket.id and pr.url) or nil
+			end
+			table.insert(items, {
+				id = "ticket " .. ticket.id, diff = diff,
+				label = ticket.id .. (if ticket.title ~= "" then " " .. ticket.title else ""),
+			})
+		end
+		return items
+	end
+	local sites = {}
+	for _, link in urls do
+		local short = string.gsub(string.gsub(link.url, "^https?://", ""), "^www%.", "")
+		local host = string.match(short, "^[^/?#]+") or short
+		table.insert(sites, {
+			id = "url " .. link.url, label = if link.title ~= "" then link.title else string.gsub(short, "/$", ""),
+			site = if link.title ~= "" then host else nil, hint = link.url,
+		})
+	end
+	group("tickets", "Tickets", add_tickets({}, tickets, prs))
+	group("prs", "Pull requests", add_prs({}, prs))
+	group("links", "Links", sites)
+	group("mentioned", "Mentioned", add_prs(add_tickets({}, said_tickets, said_prs), said_prs))
+	return { tab = tostring(tab.id), hidden = section.hidden, groups = groups }
+end
+
+local function fold_section(_cx, _tab, group: string)
+	if group == "" then
+		section.hidden = not section.hidden
+	else
+		section.folded[group] = not section.folded[group]
+	end
+	tern.kv.set("section", section)
+end
+
 local function build(cx)
 	local agent: { [number]: string } = {}
 	local asleep: { [number]: boolean } = {}
@@ -207,9 +267,15 @@ local function build(cx)
 			})
 		end
 	end
-	links.update(chats, refresh)
-
 	local focused = cx.session:focused()
+	local front, front_tab = nil, nil
+	for _, tab in cx.session:tabs() do
+		if tab.pane == focused then
+			front, front_tab = chat_of(tab, panes), tab
+		end
+	end
+	links.update(chats, front and front.pane, refresh)
+
 	local groups, by_id = {}, {}
 	for _, s in cx.sessions:list() do
 		local id = tostring(s.id)
@@ -251,7 +317,7 @@ local function build(cx)
 	end
 	local back, ahead = trail_step(tabs, -1), trail_step(tabs, 1)
 	return {
-		groups = groups, usage = usage,
+		groups = groups, usage = usage, section = if front then section_of(front_tab, front) else nil,
 		back = if back then label_of(back) else "", forward = if ahead then label_of(ahead) else "",
 	}
 end
@@ -493,6 +559,9 @@ local function chosen(cx, tab, arg: string, tickets: boolean): (any, string, any
 	local chat = chat_of(tab, cx.session:panes())
 	if chat then
 		local prs, its = links.get(chat.pane)
+		local said_prs, said_tickets = links.said(chat.pane, chat.cwd or "")
+		table.move(said_prs, 1, #said_prs, #prs + 1, prs)
+		table.move(said_tickets, 1, #said_tickets, #its + 1, its)
 		for _, item in if tickets then its else prs do
 			if which == "" or which == (if tickets then item.id else item.url) then
 				return chat, where or "", item
@@ -567,6 +636,16 @@ local function open_diff(cx, tab, arg)
 	if where == "tern" then
 		open_beside(cx, tab, chat.pane, url)
 	else
+		open_url(url)
+	end
+end
+
+local function open_link(cx, tab, arg)
+	local where, url = string.match(arg, "^(%a+) (https?://.+)$")
+	local chat = chat_of(tab, cx.session:panes())
+	if where == "tern" and chat then
+		open_beside(cx, tab, chat.pane, url)
+	elseif url then
 		open_url(url)
 	end
 end
@@ -701,6 +780,8 @@ local on_tab = {
 	pr = open_pr,
 	ticket = open_ticket,
 	diff = open_diff,
+	url = open_link,
+	["d:fold"] = fold_section,
 	link = link_tab,
 	["copy-link"] = copy_link,
 	close = close_tab,

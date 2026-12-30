@@ -8,7 +8,9 @@ type Tab = {
 	chat: boolean, prs: { Pr }, tickets: { Ticket }, -- the main ones first
 }
 type Group = { id: string, name: string, locked: boolean, collapsed: boolean, tabs: { Tab } }
-type Model = { groups: { Group }, back: string, forward: string, usage: { id: string, cpu: string, memory: string, path: string? }? }
+type Item = { id: string, label: string, state: string?, badge: string?, hint: string?, site: string?, diff: string? }
+type Section = { tab: string, hidden: boolean, groups: { { id: string, name: string, folded: boolean, items: { Item } } } }
+type Model = { groups: { Group }, section: Section?, back: string, forward: string, usage: { id: string, cpu: string, memory: string, path: string? }? }
 
 local COLORS = { "red", "orange", "yellow", "green", "teal", "blue", "purple", "pink" }
 
@@ -55,7 +57,7 @@ local tip_timer: number? = nil
 local tip_open = false
 
 -- The open right-click menu of a tab: its row, its items, and the item whose submenu is open.
-local menu: { key: string, items: { any }, sub: number?, focus: string }? = nil
+local menu: { key: string, items: { any }, sub: number?, focus: string, target: string }? = nil
 local sub_timer: number? = nil
 
 local function hide_menu(ui)
@@ -361,11 +363,120 @@ local function build(ui, model: Model)
 	end
 end
 
+-- The section under the list: what the chat in front worked on, linked to and mentioned.
+local section: Section? = nil
+local section_shape = ""
+local section_items: { [string]: Item } = {} -- by row key
+
+local function build_section(ui, sec: Section?)
+	local parts = {}
+	for _, g in if sec then sec.groups else {} do
+		table.insert(parts, g.id)
+		for _, item in g.items do
+			table.insert(parts, item.id)
+		end
+	end
+	local now = (if sec then sec.tab else "") .. "\n" .. table.concat(parts, "\n")
+	if now == section_shape then
+		return
+	end
+	if menu and string.sub(menu.target, 1, 2) == "d:" then
+		hide_menu(ui) -- its row goes
+	end
+	local before = string.match(section_shape, "^%d+")
+	section_shape = now
+	if before and (not sec or before ~= sec.tab) then
+		ui.remove("sec") -- another chat's starts at the top
+	elseif before then
+		ui.remove("sec:root")
+	end
+	for key in classes_of do
+		if string.find(key, "^d:") or string.find(key, "^sec") then
+			classes_of[key] = nil
+			drawn[key] = nil
+		end
+	end
+	if not sec then
+		return
+	end
+	if before ~= sec.tab then
+		add(ui, "sec", "", "div")
+		add(ui, "sec:head", "sec", "button", "sec-head")
+		ui.bind("sec:head", "click")
+		add(ui, "sec:chev", "sec:head", "span", "chev")
+		ui.icon("sec:chev", "chev-r")
+		add(ui, "sec:fold", "sec", "div", "fold")
+		add(ui, "sec:scroll", "sec:fold", "div", "sec-scroll")
+	end
+	add(ui, "sec:root", "sec:scroll", "div", "sec-root")
+	if #sec.groups == 0 then
+		add(ui, "sec:none", "sec:root", "div", "sec-none")
+		ui.text("sec:none", "No tickets, PRs or links yet")
+	end
+	for _, g in sec.groups do
+		local key = "d:g:" .. g.id
+		add(ui, key, "sec:root", "div")
+		add(ui, key .. ":head", key, "button", "sec-group")
+		ui.bind(key .. ":head", "click")
+		add(ui, key .. ":chev", key .. ":head", "span", "chev")
+		ui.icon(key .. ":chev", "chev-r")
+		add(ui, key .. ":name", key .. ":head", "span", "name")
+		ui.text(key .. ":name", g.name)
+		add(ui, key .. ":n", key .. ":head", "span", "sec-n")
+		add(ui, key .. ":fold", key, "div", "fold")
+		add(ui, key .. ":rows", key .. ":fold", "div", "sec-rows")
+		for _, item in g.items do
+			local row = "d:i:" .. item.id
+			add(ui, row, key .. ":rows", "button", "sec-row")
+			ui.bind(row, "click")
+			ui.bind(row, "contextmenu")
+			add(ui, row .. ":i", row, "span")
+			if string.sub(item.id, 1, 7) == "ticket " then
+				ui.svg(row .. ":i", LINEAR)
+			elseif string.sub(item.id, 1, 4) == "url " then
+				ui.icon(row .. ":i", "link")
+			end
+			add(ui, row .. ":v", row, "span", "sec-label")
+			add(ui, row .. ":s", row, "span", "sec-site")
+		end
+	end
+end
+
+local function draw_section(ui, sec: Section?)
+	build_section(ui, sec)
+	section, section_items = sec, {}
+	if not sec then
+		return
+	end
+	set_classes(ui, "sec", if sec.hidden then "sec shut" else "sec")
+	ui.attr("sec:head", "aria-expanded", if sec.hidden then "false" else "true")
+	ui.attr("sec:head", "aria-label", "Tickets, PRs and links in this chat")
+	ui.attr("sec:head", "title", if sec.hidden then "Show tickets, PRs and links" else "Hide")
+	for _, g in sec.groups do
+		local key = "d:g:" .. g.id
+		set_classes(ui, key, if g.folded then "sec-g shut" else "sec-g")
+		ui.attr(key .. ":head", "aria-expanded", if g.folded then "false" else "true")
+		ui.text(key .. ":n", tostring(#g.items))
+		for _, item in g.items do
+			local row = "d:i:" .. item.id
+			section_items[row] = item
+			ui.text(row .. ":v", item.label)
+			ui.text(row .. ":s", item.site or "")
+			ui.attr(row, "title", item.label .. (if item.hint and item.hint ~= "" then "\n" .. item.hint else ""))
+			set_classes(ui, row .. ":i", "sec-i" .. (if item.state then " tone s-" .. item.state .. " d-" .. (item.badge or "") else ""))
+			if item.state then
+				draw_pr(ui, row .. ":i", item.state)
+			end
+		end
+	end
+end
+
 local function draw(ui, model: Model)
 	if shape_of(model) ~= shape then
 		build(ui, model)
 	end
 	fill(ui, model)
+	draw_section(ui, model.section)
 	set_offsets(ui, model)
 	for id, to in { back = model.back, forward = model.forward } do
 		set_classes(ui, "nav:" .. id, "nav-go " .. id .. (if to == "" then " off" else ""))
@@ -593,7 +704,7 @@ end
 -- Tern's own menus have no submenus here, so this one is drawn to match them.
 local function show_menu(ui, key: string, row, items: { any }, target: string, place)
 	hide_menu(ui)
-	menu = { key = key, items = items, sub = nil, focus = "mi:1" }
+	menu = { key = key, items = items, sub = nil, focus = "mi:1", target = target }
 	add(ui, "menu", "", "div", "menu")
 	ui.attr("menu", "role", "menu")
 	ui.attr("menu", "aria-label", row.tab.label)
@@ -816,6 +927,29 @@ local function drop_event(ui, ev)
 	end
 end
 
+local function section_event(ui, ev)
+	if not section then
+		return
+	end
+	local tab = "tab:" .. section.tab
+	local group = string.match(ev.key, "^d:g:(%a+):head$")
+	local item = section_items[ev.key]
+	if ev.ev == "click" and (group or ev.key == "sec:head") then
+		ui.send(ev.key, "d:fold", section.tab .. "\t" .. (group or ""))
+	elseif item and tabs[tab] then
+		local kind, which = string.match(item.id, "^(%a+) (.+)$")
+		if ev.ev == "click" then
+			ui.send(ev.key, kind, section.tab .. "\tbrowser " .. which)
+		elseif ev.ev == "contextmenu" then
+			local items = open_items(kind, if kind == "pr" then "PR" elseif kind == "url" then "link" else "ticket", which)
+			if kind == "pr" or item.diff then
+				add_diff(items, item.diff or which)
+			end
+			show_menu(ui, tab, tabs[tab], items, ev.key, { side = "below", gap = 0, point = { ev.x, ev.y } })
+		end
+	end
+end
+
 local function head_event(ui, ev, g: Group)
 	if ev.ev == "click" then
 		ui.send(ev.key, if ev.target == "new:" .. g.id then "s:new" else "s:fold", g.id)
@@ -845,6 +979,8 @@ return {
 			tab_event(ui, ev, tabs[ev.key])
 		elseif ev.key == "menu" or string.find(ev.key, "^menu:") or string.find(ev.key, "^m[is]:") then
 			menu_event(ui, ev)
+		elseif ev.key == "sec:head" or string.sub(ev.key, 1, 2) == "d:" then
+			section_event(ui, ev)
 		elseif heads[ev.key] then
 			head_event(ui, ev, heads[ev.key])
 		end

@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Finds the pull requests and tickets each Claude chat worked on, from Claude Code's own files.
+"""Finds the pull requests, tickets and links of each Claude chat, from Claude Code's own files.
 
 links.luau runs this with one PANE:PID:SESSION per chat; PID and SESSION (the last one known) may
-be empty. It prints {"chats": {pane: {session, prs, tickets}}, "titles": {ticket: title}}. It only
-reads the chats, and only what is new since the last time: what it found so far is kept in
+be empty. It prints {"chats": {pane: {session, prs, tickets, said_prs, said_tickets, links}},
+"titles": {ticket: title}}: what the chat worked on, what was only mentioned, and links Claude gave.
+The mentions and links are newest first. It only reads the chats, and only what is new since the last time: what it found so far is kept in
 ~/Library/Caches/tern-sidebar.
 """
 import glob
@@ -16,7 +17,7 @@ import sys
 CLAUDE = os.path.expanduser("~/.claude")
 CACHE = os.path.expanduser("~/Library/Caches/tern-sidebar")
 STATE = os.path.expanduser("~/Library/Application Support/Tern/daemon.state")
-VERSION = 1  # another one reads every chat again
+VERSION = 2  # another one reads every chat again
 
 SESSION = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z")
 TICKET = re.compile(r"[A-Z]+-\d+\Z")
@@ -24,6 +25,12 @@ ISSUE = re.compile(
     r'"id":"([0-9a-f-]{36})"(?:,"(?:type|updatedAt|url)":"[^"]*")*,'
     r'"title":"((?:[^"\\]|\\.)*)","identifier":"([A-Z]+-\d+)"'
 )
+FENCE = re.compile(r"```.*?(?:```|\Z)", re.S)
+LINK = re.compile(r"(?:\[([^\]\n]+)\]\()?(https?://[^\s<>\[\]\"'`|{}\\]+)")
+PULL = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)")
+SAID_PR = re.compile(r"\b(?:PR|pull request) #?(\d{1,6})\b")
+SAID_TICKET = re.compile(r"\b([A-Z]{2,6}-\d{1,6})\b")
+KEEP = 60  # of each kind of mention, and of links
 # Linear tools that change a ticket. Reading one doesn't make it the chat's work.
 EDITS = {"CreateIssue", "UpdateIssue", "PostComment"}
 
@@ -69,6 +76,37 @@ def text_of(content):
     return "\n".join(c.get("text") or "" for c in content or [] if isinstance(c, dict))
 
 
+def add_last(kept, key, value):
+    """Puts it at the end, so the newest are last, and drops the oldest."""
+    kept.pop(key, None)
+    kept[key] = value
+    if len(kept) > KEEP:
+        del kept[next(iter(kept))]
+
+
+def read_text(text, seen, links):
+    """Notes what a message mentions, and the links in it if it is Claude's."""
+    for repo, number in PULL.findall(text):
+        add_last(seen["said_prs"], repo + "#" + number, 1)
+    for number in SAID_PR.findall(text):
+        if not any(key.endswith("#" + number) for key in seen["said_prs"]):
+            add_last(seen["said_prs"], "#" + number, 1)
+    for ticket in SAID_TICKET.findall(text):
+        add_last(seen["said_tickets"], ticket, 1)
+    if not links:
+        return
+    for title, url in LINK.findall(FENCE.sub("", text)):
+        if title and url.count(")") > url.count("("):
+            url = url[: url.rindex(")")]  # the end of [title](url)
+        url = url.rstrip(".,;:!?*_~)" if "(" not in url else ".,;:!?*_~")
+        if "." not in url.split("/")[2] and "localhost" not in url or "..." in url or "\u2026" in url:
+            continue  # an example
+        if PULL.match(url) or re.match(r"https://linear\.(?:app/[^/]+/(?:issue|review)/|review/)", url):
+            continue  # has a group of its own
+        title = title.strip("*_` ") if title and not title.startswith("http") else ""
+        add_last(seen["links"], url, title or seen["links"].get(url, ""))
+
+
 def read_line(line, seen):
     entry = json.loads(line)
     if entry.get("type") == "pr-link":
@@ -77,6 +115,12 @@ def read_line(line, seen):
             seen["prs"].append([repo, number])
         return
     content = (entry.get("message") or {}).get("content")
+    claude = entry.get("type") == "assistant"
+    if claude or (entry.get("origin") or {}).get("kind") == "human":
+        for text in [content] if isinstance(content, str) else [
+            p["text"] for p in content or [] if p.get("type") == "text"
+        ]:
+            read_text(text, seen, claude)
     for part in content if isinstance(content, list) else []:
         if part.get("type") == "tool_use":
             name = part["name"].split("__")
@@ -110,7 +154,8 @@ def read_chat(path):
         pass
     size = os.path.getsize(path)
     if not seen or seen.get("version") != VERSION or seen["at"] > size:
-        seen = {"version": VERSION, "at": 0, "prs": [], "edited": [], "pending": {}, "ids": {}, "titles": {}}
+        seen = {"version": VERSION, "at": 0, "prs": [], "edited": [], "pending": {}, "ids": {}, "titles": {},
+                "said_prs": {}, "said_tickets": {}, "links": {}}
     if seen["at"] == size:
         return seen
     with open(path, "rb") as f:
@@ -119,7 +164,7 @@ def read_chat(path):
             if not line.endswith(b"\n"):
                 break  # still being written
             seen["at"] += len(line)
-            if b'"pr-link"' in line or b"inear__" in line or b"identifier" in line or any(
+            if b'"type":"text"' in line or b'"human"' in line or b'"pr-link"' in line or b"inear__" in line or b"identifier" in line or any(
                 p.encode() in line for p in seen["pending"]
             ):
                 try:
@@ -148,7 +193,7 @@ def main():
         session = live or asleep.get(pane) or session
         if not SESSION.match(session):
             continue
-        prs, tickets = [], []
+        prs, tickets, said_prs, said_tickets, links = [], [], {}, {}, {}
         for path in sorted(glob.glob(CLAUDE + "/projects/*/" + session + ".jsonl")):
             seen = read_chat(path)
             prs += [p for p in seen["prs"] if p not in prs]
@@ -157,10 +202,18 @@ def main():
                 if ticket and ticket not in tickets:
                     tickets.append(ticket)
             titles.update(seen["titles"])
+            said_prs.update(seen["said_prs"])
+            said_tickets.update(seen["said_tickets"])
+            links.update(seen["links"])
         result[pane] = {
             "session": session,
             "prs": [{"repo": repo, "number": number} for repo, number in prs],
             "tickets": tickets,
+            "said_prs": [
+                {"repo": key.split("#")[0], "number": int(key.split("#")[1])} for key in reversed(said_prs)
+            ],
+            "said_tickets": list(reversed(said_tickets)),
+            "links": [{"url": url, "title": title} for url, title in reversed(links.items())],
         }
     json.dump({"chats": result, "titles": titles}, sys.stdout)
 

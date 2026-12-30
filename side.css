@@ -1,6 +1,7 @@
 /* Sizes and timings follow Tern's own side tab list. */
 .list {
-	height: 100%;
+	flex: 1;
+	min-height: 0;
 	overflow-x: hidden;
 	overflow-y: auto;
 	scrollbar-width: none;
@@ -654,6 +655,177 @@
 }
 .gone {
 	display: none;
+}
+
+/* Under the list: what the chat in front worked on, linked to and mentioned. */
+.sec {
+	flex: none;
+	margin-top: 8px;
+	border-radius: 10px;
+	background: color-mix(in srgb, var(--t1) 6%, transparent);
+	box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--t1) 7%, transparent);
+}
+/* A drawer's handle: the whole top edge opens and closes it. */
+.sec-head {
+	display: grid;
+	place-items: center;
+	width: 100%;
+	height: 20px;
+	padding: 0;
+	border: 0;
+	border-radius: 10px;
+	background: transparent;
+	color: var(--t2);
+	transition: background-color 0.15s var(--ease);
+}
+.sec-head:hover {
+	background: color-mix(in srgb, var(--t1) 6%, transparent);
+}
+.sec.shut > .sec-head {
+	height: 24px;
+}
+.sec-head .chev,
+.sec-head .chev .ico {
+	width: 12px;
+	height: 12px;
+}
+.sec-head .chev {
+	opacity: 0.7;
+}
+.sec.shut > .sec-head .chev {
+	transform: rotate(-90deg); /* up, the way it opens */
+}
+.sec-group {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	width: 100%;
+	height: 24px;
+	padding: 0 10px;
+	border: 0;
+	background: transparent;
+	color: var(--t3);
+	font-size: var(--fs-meta);
+	font-weight: 500;
+	text-align: left;
+	transition: color 0.15s var(--ease);
+}
+.sec-group:hover {
+	color: var(--t2);
+}
+.sec-head:hover .chev,
+.sec-group:hover .chev {
+	opacity: 1;
+}
+.sec-g.shut > .sec-group .chev {
+	transform: rotate(0deg);
+}
+.sec-root {
+	padding-bottom: 6px;
+}
+.sec-n {
+	flex: none;
+	color: var(--t4);
+	font-variant-numeric: tabular-nums;
+}
+.fold {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	grid-template-rows: 1fr;
+	transition: grid-template-rows 0.35s var(--out);
+}
+.shut > .fold {
+	grid-template-rows: 0fr;
+}
+.sec-scroll {
+	min-height: 0;
+	max-height: 300px;
+	overflow-x: hidden;
+	overflow-y: auto;
+	scrollbar-width: none;
+	transition: visibility 0s;
+}
+.sec-rows {
+	min-height: 0;
+	overflow: hidden;
+	transition: visibility 0s;
+}
+.shut > .fold > .sec-scroll,
+.shut > .fold > .sec-rows {
+	visibility: hidden; /* so Tab skips them */
+	transition: visibility 0s 0.35s;
+}
+.sec-row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	width: 100%;
+	height: 26px;
+	padding: 0 10px;
+	border: 0;
+	border-radius: 7px;
+	background: transparent;
+	color: var(--t2);
+	text-align: left;
+}
+.sec-row:hover {
+	background: color-mix(in srgb, var(--t1) 6%, transparent);
+	color: var(--t1);
+}
+.sec-i {
+	flex: none;
+	position: relative;
+	color: var(--t3);
+}
+.sec-i.tone {
+	color: var(--pr);
+}
+.sec-i,
+.sec-i svg,
+.sec-i .ico {
+	display: block;
+	width: 12px;
+	height: 12px;
+	pointer-events: none;
+}
+/* Its checks or review, as on a tab. */
+.d-bad::after,
+.d-ready::after,
+.d-busy::after {
+	content: '';
+	position: absolute;
+	top: -2px;
+	right: -2px;
+	width: 5px;
+	height: 5px;
+	border-radius: 50%;
+}
+.d-bad::after { background: #f34f52; }
+.d-ready::after { background: #27a644; }
+.d-busy::after { background: #eab308; }
+.sec-label {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	font-size: 12px;
+	pointer-events: none;
+}
+.sec-site {
+	flex: none;
+	max-width: 45%;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	color: var(--t4);
+	font-size: 11px;
+	pointer-events: none;
+}
+.sec-none {
+	padding: 4px 10px 8px 26px;
+	color: var(--t4);
+	font-size: 12px;
 }
 
 /* The right-click menu and its submenus, measured to match Tern's own menus. */
