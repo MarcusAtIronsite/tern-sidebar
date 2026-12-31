@@ -67,9 +67,9 @@ The drawer under the list follows the tab you are in. Click its top edge to clos
 - **Files**: documents, images, spreadsheets and the like that Claude wrote, or named and that were created during the chat, and pages it published on claude.ai. Newest first. Code, Claude's memory and settings, scratch files it never named, files you named first, and deleted ones are left out.
 - **Mentioned**, folded at first: tickets and PRs that came up in what you or Claude wrote. A PR given only as a number, like "PR #123", is taken to be in the chat's own repo. At most 20 of each.
 
-If a split of the tab already has it, that one comes to the front instead of a second one opening. An item under the pointer has two buttons: a split next to the chat, and your browser. A click on the rest of it does the one from the settings, your browser at first. Right-click it for a PR's diff. A file opens in the app for its kind instead of the browser (a zip or apk is shown in Finder), and its right-click menu has **Show in Finder**.
+If a split of the tab already has it, that one comes to the front instead of a second one opening. An item under the pointer has two buttons: a split next to the chat, and your browser. A click on the rest of it does the one from the settings, your browser at first. Right-click it to copy its link, or for a PR's diff. A file opens in the app for its kind instead of the browser (a zip or apk is shown in Finder), and its right-click menu has **Show in Finder** and **Copy path**.
 
-Clicking the PR icon opens your browser, or a split if the settings say so. Right-click > **PR #123** or **SW-1234** lets you choose between your browser and Tern, a split next to the chat: PRs in Tern's own GitHub view, tickets and diffs in Tern's browser, which needs its own sign-in to Linear. The diff is in the ticket's menu, or in the PR's if there is no ticket.
+Clicking the PR icon opens your browser, or a split if the settings say so. Right-click > **PR #123** or **SW-1234** lets you copy the link or choose between your browser and Tern, a split next to the chat: PRs in Tern's own GitHub view, tickets and diffs in Tern's browser, which needs its own sign-in to Linear. The diff is in the ticket's menu, or in the PR's if there is no ticket.
 
 ## Following Claude into a worktree
 

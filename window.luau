@@ -831,6 +831,20 @@ local function copy_link(cx, tab)
 	end
 end
 
+-- The address of a pull request, ticket or link, or the path of a file, from the menus that open it.
+local function copy_address(cx, tab, arg)
+	local kind, which = string.match(arg, "^(%a+) ?(.*)$")
+	local url = which
+	if kind ~= "url" and kind ~= "file" then
+		local _, _, item = chosen(cx, tab, "browser " .. (which or ""), kind == "ticket")
+		url = item and (if kind == "ticket" then links.ticket_url(item.id) else item.url)
+	end
+	if url and url ~= "" then
+		cx:copy(url)
+		cx:toast("success", if kind == "file" then "Copied path" else "Copied link")
+	end
+end
+
 local function link_tab(cx, tab)
 	local chat = chat_of(tab, cx.session:panes())
 	if not chat then
@@ -958,6 +972,7 @@ local on_tab = {
 	["d:fold"] = fold_section,
 	link = link_tab,
 	["copy-link"] = copy_link,
+	copy = copy_address,
 	close = close_tab,
 	hover = hover,
 	unhover = unhover,

@@ -588,11 +588,13 @@ local function open_items(kind: string, what: string, which: string?): { any }
 	return {
 		{ id = kind .. "=tern" .. arg, label = "Open " .. what .. " in Tern" },
 		{ id = kind .. "=browser" .. arg, label = "Open " .. what .. " in browser" },
+		{ id = "copy=" .. kind .. arg, label = "Copy link" },
 	}
 end
 
 local function add_diff(items: { any }, which: string?)
 	table.insert(items, "-")
+	-- Not its link: that is the pull request's.
 	table.move(open_items("diff", "diff", which), 1, 2, #items + 1, items)
 end
 
@@ -1026,6 +1028,7 @@ local function section_event(ui, ev)
 				{ id = "file=tern " .. which, label = "Open in a split" },
 				{ id = "file=browser " .. which, label = "Open in its app" },
 				{ id = "file=finder " .. which, label = "Show in Finder" },
+				{ id = "copy=file " .. which, label = "Copy path" },
 			} else open_items(if kind == "pr" then "github" else kind, if kind == "pr" then "PR" elseif kind == "url" then "link" else "ticket", which)
 			if kind == "pr" or item.diff then
 				add_diff(items, item.diff or which)
