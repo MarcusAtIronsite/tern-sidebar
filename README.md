@@ -12,7 +12,7 @@ A [Tern](https://stencil.so/tern) plugin that replaces Tern's list of tabs in th
 - The drawer under the list: the tickets, pull requests, links and files of the chat in front. See [The drawer](#the-drawer).
 - A tab's color goes on its name, blue dot and working dots
 - The arrows above the list, or ⌃⌥[ and ⌃⌥], go back and forward through the tabs you were on, like a browser. Closed tabs are skipped. The history starts over when Tern or the plugin restarts.
-- The gear next to them opens the settings: whether a click on a link opens a split or your browser, whether PR links go to Linear's diff instead of GitHub (off at first; the right-click menus still have both), and which groups the drawer has, or none at all. Also in the command palette, as **Sidebar settings**.
+- The gear next to them opens the settings: whether a click on a link opens a split or your browser, whether PR links go to Linear's diff instead of GitHub (off at first; the right-click menus still have both), which folder is the main checkout and which branch it goes back to (see [below](#testing-in-the-main-checkout)), and which groups the drawer has, or none at all. Also in the command palette, as **Sidebar settings**.
 - Click a row to go to its tab, or a session's name to fold it. A session's name stays at the top while you scroll through its tabs, and going to a tab that is out of view scrolls to it. A folded session keeps its dot if something inside is unread.
 - Drag a tab to reorder it, or into another session. Dropping it on a session's name puts it first there.
 - Drag a split onto a tab to join it, or onto a session's name to give it its own tab there.
@@ -71,6 +71,16 @@ If a split of the tab already has it, that one comes to the front instead of a s
 
 Clicking the PR icon opens your browser, or a split if the settings say so. Right-click > **PR #123** or **SW-1234** lets you copy the link or choose between your browser and Tern, a split next to the chat: PRs in Tern's own GitHub view, tickets and diffs in Tern's browser, which needs its own sign-in to Linear. The diff is in the ticket's menu, or in the PR's if there is no ticket.
 
+### Testing in the main checkout
+
+Right-click a tab > **Test in main checkout** puts what its chat has right now in the repo's main checkout, where your env files and dev servers are. Nothing has to be pushed or even committed. A PR has the same item in its menus; that takes your local branch, or GitHub's if you don't have it or it is behind. **Switch main checkout back** returns to `main`, or another branch from the settings, and is there whenever the main checkout is on something else. With that setting empty, it returns to what was there before the test. It doesn't pull.
+
+- The chat keeps its worktree and branch. Git allows a branch in one checkout only, so the main one gets the same commit without the branch ("detached HEAD"), with uncommitted changes as one more commit. A branch no worktree has is switched to normally.
+- It is a copy: after the chat changes something, do it again. Make fixes in the chat, not in the main checkout.
+- It never forces. It stops if the main checkout has uncommitted changes or commits on no branch, if an untracked file is in the way, or if a chat is working in it. Untracked and ignored files, like `.env`, stay.
+- It says when `package-lock.json` or `uv.lock` differs, but doesn't install anything. A dev server that is running picks the switch up as it would any other, migrations included.
+- The settings say which folder the main checkout is, and it can be any clone or worktree. While that is empty it is the repo's own, and with several clones the one with the shortest path. A repo the folder isn't of always uses its own.
+
 ## Following Claude into a worktree
 
 When a Claude chat switches to another git worktree, Tern doesn't notice: it keeps showing the old folder, and its Git view (⌥⌘G) opens the old checkout. `claude/tern-worktree.py` is a Claude Code hook that tells Tern about the move. It is separate from the plugin, and works without it.
@@ -113,6 +123,7 @@ Then start a new chat. Claude asks before it enters a worktree outside the repo'
 | File | What it does |
 | --- | --- |
 | `chats.py` | Finds the PRs, tickets, links and files of each chat, in Claude Code's files |
+| `checkout.py` | Switches the main checkout to a chat's work, and back |
 | `window.luau` | Reads tabs, panes and agents once a second, keeps unread marks and folds, acts on clicks |
 | `links.luau` | Works out each chat's PR and ticket, and asks GitHub about the PRs |
 | `settings.luau`, `settings.css` | The settings window |

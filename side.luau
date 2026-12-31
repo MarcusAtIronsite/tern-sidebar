@@ -6,6 +6,7 @@ type Tab = {
 	id: string, label: string, color: string, state: string, path: string, keys: string,
 	running: boolean, unread: boolean, active: boolean, draft: boolean, asleep: boolean,
 	chat: boolean, prs: { Pr }, tickets: { Ticket }, -- the main ones first
+	can_test: boolean, put_back: string, -- in the main checkout; what was there, or ""
 }
 type Group = { id: string, name: string, locked: boolean, collapsed: boolean, tabs: { Tab } }
 type Item = { id: string, label: string, state: string?, badge: string?, hint: string?, site: string?, diff: string?, number: string?, rail: { string }?, own: boolean?, icon: string? }
@@ -585,11 +586,15 @@ end
 -- `which` names one of several; without it, it is the first.
 local function open_items(kind: string, what: string, which: string?): { any }
 	local arg = if which then " " .. which else ""
-	return {
+	local items: { any } = {
 		{ id = kind .. "=tern" .. arg, label = "Open " .. what .. " in Tern" },
 		{ id = kind .. "=browser" .. arg, label = "Open " .. what .. " in browser" },
 		{ id = "copy=" .. kind .. arg, label = "Copy link" },
 	}
+	if kind == "github" then
+		table.insert(items, { id = "test=" .. (which or "pr"), label = "Test in main checkout" })
+	end
+	return items
 end
 
 local function add_diff(items: { any }, which: string?)
@@ -688,6 +693,13 @@ local function menu_items(row): { any }
 			add_diff(open)
 		end
 		table.insert(items, { label = ticket.id, logo = LINEAR, items = open })
+	end
+	if t.can_test then
+		table.insert(items, { id = "test", label = "Test in main checkout" })
+	end
+	if t.put_back ~= "" then
+		local short = #t.put_back <= 20 -- not a long branch, or a commit
+		table.insert(items, { id = "test=back", label = "Switch main checkout back" .. (if short then " to " .. t.put_back else "") })
 	end
 	if t.chat then
 		table.insert(items, { id = "link", label = "Link PR or ticket…" })

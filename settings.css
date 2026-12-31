@@ -19,7 +19,7 @@
 	box-shadow: var(--modal-shadow);
 	display: flex;
 	flex-direction: column;
-	width: 380px;
+	width: 420px;
 	padding: 14px;
 	color: var(--t1);
 	font-size: 13px;
@@ -73,6 +73,12 @@
 button.line:hover {
 	background: color-mix(in srgb, var(--t1) 5%, transparent);
 }
+.section {
+	padding: 4px 8px 2px;
+	color: var(--t3);
+	font-size: 11px;
+	font-weight: 600;
+}
 .text {
 	flex: 1;
 	min-width: 0;
@@ -85,6 +91,9 @@ button.line:hover {
 	color: var(--t3);
 	font-size: 12px;
 	line-height: 16px;
+}
+.hint.bad {
+	color: #ef4444;
 }
 .rule {
 	height: 1px;
@@ -156,4 +165,18 @@ button.line:hover {
 .way.on {
 	background: color-mix(in srgb, var(--t1) 16%, transparent);
 	color: var(--t1);
+}
+.field {
+	flex: none;
+	width: 168px;
+	height: 26px;
+	padding: 0 8px;
+	border: 1px solid var(--l1);
+	border-radius: 6px;
+	background: var(--bg-1);
+	color: var(--t1);
+	font-size: 12px;
+}
+.field::placeholder {
+	color: var(--t3);
 }

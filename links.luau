@@ -15,7 +15,7 @@ local BUSY_S = 12 -- a chat that worked this recently may be the one that switch
 -- kind: "manual" (set by hand), "branch" (it switched the shared checkout to it), "worktree",
 -- or "title" (its name has a ticket). kind "manual" with nothing else means no link at all.
 type Link = { kind: string, repo: string?, branch: string?, oid: string?, ticket: string?, pr: number? }
-type Repo = { repo: string?, top: string, main: boolean, branch: string?, oid: string }
+type Repo = { repo: string?, top: string, main: boolean, git: string, branch: string?, oid: string }
 
 local links: { [string]: Link } = tern.kv.get("links") or {}
 local repos: { [string]: Repo } = {} -- by folder
@@ -30,6 +30,19 @@ local titles: { [string]: string } = {} -- of tickets, as Linear's comments on p
 local asked = "" -- what had no answer yet when GitHub was last asked
 local git_at, github_at = 0, 0
 local git_busy, github_busy = false, false
+
+-- The .git folder of each GitHub repo, by name in lower case. With several clones it is the one with
+-- the shortest path: ironsite, not ironsite2. Its checkout is the main one, unless the settings have
+-- another folder for that repo.
+local mains: { [string]: string } = tern.kv.get("mains") or {}
+-- What a chat's work replaced in a main checkout, by its folder: `was` is what to put back, and `on`
+-- what it is on until then, each a branch or a commit. See checkout.py.
+type Test = { on: string, was: string }
+local tests: { [string]: Test } = tern.kv.get("tests") or {}
+local switched = 0
+local usual = "" -- the branch from the settings to put back instead, if there is one
+local folder = "" -- the main checkout from the settings, if it is set there
+local folder_read = "" -- the last one git was asked about
 
 -- What chats.py found, by pane id, and each chat's session, for when Tern no longer says.
 type Work = {
@@ -132,10 +145,26 @@ local function read_git(chats)
 			table.insert(command, chat.cwd)
 		end
 	end
+	local function also(top: string?)
+		if top and top ~= "" and not seen[top] then
+			seen[top] = true
+			table.insert(command, top)
+		end
+	end
+	also(folder)
+	also(repos[folder] and repos[folder].top)
+	for top in tests do
+		also(top)
+	end
+	for _, git in if usual ~= "" then mains else {} do
+		also(string.match(git, "^(.+)/%.git$"))
+	end
+	local reading = folder
 	if #command == 4 then
 		return
 	end
 	git_busy = true
+	local before_switch = switched
 	tern.process.run(command, { timeout_ms = 10000 }, function(result)
 		git_busy = false
 		local now = {}
@@ -147,12 +176,27 @@ local function read_git(chats)
 				local repo = string.match(url, "github%.com[:/]+([%w%-_.]+/[%w%-_.]+)")
 				now[dir] = {
 					repo = if repo then string.gsub(repo, "%.git$", "") else nil,
-					top = top, main = git == common, oid = oid,
+					top = top, main = git == common, git = common, oid = oid,
 					branch = if branch == "HEAD" then nil else branch,
 				}
 			end
 		end
 		repos = now
+		folder_read = reading
+		for _, at in now do
+			local name = string.lower(at.repo or "")
+			if name ~= "" and (not mains[name] or #at.git < #mains[name]) then
+				mains[name] = at.git
+				tern.kv.set("mains", mains)
+			end
+		end
+		for top, test in tests do
+			local at = now[top]
+			if result.status == 0 and switched == before_switch and (not at or (at.branch or at.oid) ~= test.on) then
+				tests[top] = nil -- switched by hand since, or gone
+				tern.kv.set("tests", tests)
+			end
+		end
 		local checked = {}
 		for _, at in now do
 			if at.main and not checked[at.top] then
@@ -757,6 +801,91 @@ function M.said(pane: number, cwd: string): ({ any }, { { id: string, title: str
 		end
 	end
 	return prs, tickets, mine.links
+end
+
+-- The main checkout of a repo: its folder. Nil while the one from the settings isn't known, as
+-- another one must not be switched in its place.
+local function main_top(repo: string?, git: string?): string?
+	local name = string.lower(repo or "")
+	if folder ~= "" then
+		local at = repos[folder]
+		if not at then
+			return nil
+		elseif at.git == git or (name ~= "" and string.lower(at.repo or "") == name) then
+			return at.top
+		end
+	end
+	return string.match(mains[name] or git or "", "^(.+)/%.git$")
+end
+
+-- What of a chat can go in the main checkout, for checkout.py: its own checkout, or the branch it
+-- made in the main one. Nil when it has neither, or that is there already. Then the main checkout.
+function M.testable(pane: number, cwd: string): ({ [string]: any }?, string?)
+	local at = repos[cwd]
+	local top = at and main_top(at.repo, at.git)
+	if not at or not top then
+		return nil, nil
+	elseif at.top ~= top then
+		return if at.main and not own_branch(at.branch) then nil else { top = top, dir = at.top }, top
+	end
+	local link = links[tostring(pane)]
+	if link and link.kind == "branch" and link.branch and link.branch ~= at.branch then
+		return { top = top, branch = link.branch }, top
+	end
+	return nil, top
+end
+
+-- The branch or commit to put back in a main checkout, or nil if there is nothing to.
+function M.put_back(top: string): string?
+	local test, at = tests[top], repos[top]
+	if usual == "" then
+		return if test then test.was else nil
+	end
+	return if at and at.branch ~= usual then usual else nil
+end
+
+function M.set_main(new_folder: string, branch: string)
+	folder, usual = new_folder, branch
+	git_at = 0
+end
+
+-- The main checkouts there are without the setting, and whether the one it has is no good.
+function M.mains(): ({ string }, boolean)
+	local all = {}
+	for _, git in mains do
+		table.insert(all, string.match(git, "^(.+)/%.git$"))
+	end
+	table.sort(all)
+	return all, folder ~= "" and folder_read == folder and repos[folder] == nil
+end
+
+function M.testable_pr(pr): { [string]: any }?
+	local repo = string.match(pr.url, "^https://github%.com/([^/]+/[^/]+)/pull/")
+	local top = repo and main_top(repo)
+	return if top then { top = top, pr = pr.number, head = if pr.fork then nil else pr.head } else nil
+end
+
+function M.test_of(top: string): Test?
+	return tests[top]
+end
+
+-- Whether a chat is at work in a main checkout.
+function M.working_in(top: string, chats: { { pane: number, cwd: string? } }): boolean
+	for _, chat in chats do
+		local at = repos[chat.cwd or ""]
+		if at and at.top == top and os.time() - (busy_at[tostring(chat.pane)] or 0) <= 3 then
+			return true
+		end
+	end
+	return false
+end
+
+function M.tested(top: string, test: Test?)
+	switched += 1
+	last_branch[top] = nil -- not the work of a chat there
+	tests[top] = test
+	tern.kv.set("tests", tests)
+	git_at = 0
 end
 
 function M.ticket_url(ticket: string): string

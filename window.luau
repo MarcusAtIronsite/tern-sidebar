@@ -21,13 +21,15 @@ local section: { hidden: boolean, folded: { [string]: boolean } } = tern.kv.get(
 	or { hidden = false, folded = { mentioned = true } }
 -- From the settings window. `open` is what a click on a link does, "tern" (a split) or "browser";
 -- `off` has the drawer's groups that are turned off.
--- `linear` sends pull requests to Linear's diff.
-local settings: { open: string, drawer: boolean, linear: boolean?, off: { [string]: boolean } } = tern.kv.get("settings")
+-- `linear` sends pull requests to Linear's diff. `folder` is the main checkout, empty to find it, and
+-- `back_to` the branch it goes back to after a test, empty for the one it was on.
+local settings: { open: string, drawer: boolean, linear: boolean?, folder: string?, back_to: string?, off: { [string]: boolean } } = tern.kv.get("settings")
 	or { open = "browser", drawer = true, off = {} }
 local GROUPS = {
 	{ "tickets", "Tickets" }, { "stack", "PR stacks" }, { "prs", "Pull requests" },
 	{ "links", "Links" }, { "files", "Files" }, { "mentioned", "Mentioned" },
 }
+settings.back_to = settings.back_to or "main"
 local last_tab: number? = nil
 local last_model = ""
 
@@ -357,8 +359,11 @@ local function build(cx)
 			local t = info[tab.id] or { alert = false, state = "", running = false, draft = false }
 			local chat = chat_of(tab, panes)
 			local prs, tickets = {}, {}
+			local can_test, put_back = false, ""
 			if chat then
 				prs, tickets = links.get(chat.pane)
+				local work, top = links.testable(chat.pane, chat.cwd or "")
+				can_test, put_back = work ~= nil, top and links.put_back(top) or ""
 			end
 			table.insert(group.tabs, {
 				id = tostring(tab.id),
@@ -375,6 +380,8 @@ local function build(cx)
 				asleep = chat ~= nil and asleep[chat.pane] == true,
 				prs = prs,
 				tickets = tickets,
+				can_test = can_test,
+				put_back = put_back,
 			})
 		end
 	end
@@ -385,12 +392,24 @@ local function build(cx)
 	}
 end
 
+local SETTINGS = "settings"
+local settings_open = false
+local bad_folder = false
+local settings_model -- below
+
 function refresh(cx)
 	local model = build(cx)
 	local encoded = tern.json.encode(model)
 	if encoded ~= last_model then
 		last_model = encoded
 		tern.ui.update(MOUNT, model)
+	end
+	local _, bad = links.mains()
+	if bad ~= bad_folder then
+		bad_folder = bad
+		if settings_open then
+			tern.ui.update(SETTINGS, settings_model())
+		end
 	end
 end
 
@@ -532,6 +551,16 @@ end
 local function full_path(path: string): string
 	return if path == "~" or string.sub(path, 1, 2) == "~/" then HOME .. string.sub(path, 2) else path
 end
+
+-- Tells links.luau of the main checkout's settings. A folder without a / or ~ is one in your home.
+local function set_main()
+	local path = string.gsub(settings.folder or "", "/+$", "")
+	if path ~= "" and not string.find(path, "^[/~]") then
+		path = "~/" .. path
+	end
+	links.set_main(full_path(path), settings.back_to or "")
+end
+set_main()
 
 -- Opens a tab in the session's own folder, running what the new_blocks setting says. False when
 -- the session has no folder, or the setting is to ask: the built-in command does those.
@@ -845,6 +874,72 @@ local function copy_address(cx, tab, arg)
 	end
 end
 
+local PYTHON = 'PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:$PATH" exec python3 -I "$@"'
+local switching = false
+
+-- Puts a chat's work in the main checkout to run it there: with no `arg` what the chat has now, else
+-- a pull request's address, or "pr" for its only one. "back" puts back what was there.
+local function test_work(cx, tab, arg)
+	local panes = cx.session:panes()
+	local chat = chat_of(tab, panes)
+	if not chat then
+		return
+	end
+	local ask, main = links.testable(chat.pane, chat.cwd or "")
+	if arg == "back" then
+		local usual = settings.back_to or ""
+		ask = if main and links.put_back(main) then { top = main, back = true, to = if usual ~= "" then usual else nil } else nil
+	elseif arg ~= "" then
+		local _, _, pr = chosen(cx, tab, "browser" .. (if arg == "pr" then "" else " " .. arg), false)
+		ask = pr and links.testable_pr(pr)
+		if not ask then
+			cx:toast("error", "Can't tell where the main checkout is", "Set it in the sidebar's settings.")
+			return
+		end
+	end
+	if not ask then
+		return
+	elseif switching then
+		cx:toast("info", "Still switching the main checkout")
+		return
+	end
+	local top = ask.top
+	local folder = string.match(top, "([^/]+)$") or "the main checkout"
+	if links.working_in(top, panes) then
+		cx:toast("error", "Didn't switch " .. folder, "A chat is working in it.")
+		return
+	end
+	ask.state = links.test_of(top)
+	switching = true
+	cx:toast("info", "Switching " .. folder .. "…")
+	local command = { "/bin/sh", "-c", PYTHON, "python3", tern.plugin.dir .. "/checkout.py", tern.json.encode(ask) }
+	tern.process.run(command, { timeout_ms = 180000 }, function(result, later)
+		switching = false
+		local ok, answer = pcall(tern.json.decode, result.stdout)
+		if not ok or type(answer) ~= "table" or answer.error then
+			local why = if ok and type(answer) == "table" then answer.error else string.sub(result.stderr or "", -300)
+			if later then
+				later:toast("error", "Didn't switch " .. folder, why)
+			end
+			return
+		end
+		local state = answer.state
+		links.tested(top, if type(state) == "table" then state else nil)
+		if later then
+			local notes = {}
+			if answer.changed > 0 then
+				table.insert(notes, "With " .. answer.changed .. (if answer.changed == 1 then " uncommitted file." else " uncommitted files."))
+			end
+			if answer.packages then
+				table.insert(notes, "Its packages differ, so install them.")
+			end
+			-- a warning stays longer
+			later:toast(if answer.packages then "warning" else "success", folder .. (if answer.same then " already has " else " now has ") .. answer.name, table.concat(notes, " "))
+			refresh(later)
+		end
+	end)
+end
+
 local function link_tab(cx, tab)
 	local chat = chat_of(tab, cx.session:panes())
 	if not chat then
@@ -973,6 +1068,7 @@ local on_tab = {
 	link = link_tab,
 	["copy-link"] = copy_link,
 	copy = copy_address,
+	test = test_work,
 	close = close_tab,
 	hover = hover,
 	unhover = unhover,
@@ -1048,15 +1144,14 @@ local on_session = {
 	end,
 }
 
-local SETTINGS = "settings"
-local settings_open = false
-
-local function settings_model()
+function settings_model()
+	local mains, bad = links.mains()
 	local groups = {}
 	for _, group in GROUPS do
 		table.insert(groups, { id = group[1], name = group[2], on = not settings.off[group[1]] })
 	end
-	return { open = settings.open, linear = settings.linear == true, drawer = settings.drawer, groups = groups }
+	return { open = settings.open, linear = settings.linear == true, drawer = settings.drawer, folder = settings.folder or "",
+		found = short_path(mains[1] or ""), bad_folder = bad, back_to = settings.back_to or "", groups = groups }
 end
 
 local function show_settings()
@@ -1069,7 +1164,7 @@ local function show_settings()
 		slot = "overlay.modal",
 		model = settings_model(),
 		event = function(ev, cx)
-			local key, value = string.match(ev.value, "^(%a+)=?(%a*)$")
+			local key, value = string.match(ev.value, "^([%a_]+)=?(.*)$")
 			if ev.ev ~= "set" or not key then
 				return
 			elseif key == "close" then
@@ -1080,6 +1175,9 @@ local function show_settings()
 				settings.open = value
 			elseif key == "linear" then
 				settings.linear = not settings.linear
+			elseif key == "folder" or key == "back_to" then
+				settings[key] = string.match(value, "^%s*(.-)%s*$")
+				set_main()
 			elseif key == "drawer" then
 				settings.drawer = not settings.drawer
 			elseif key == "group" then
