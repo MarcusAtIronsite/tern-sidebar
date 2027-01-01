@@ -2,13 +2,14 @@
 
 A [Tern](https://stencil.so/tern) plugin that replaces Tern's list of tabs in the sidebar with its own, grouped by session.
 
-- Three moving dots, and a light passing over the name: working
+- Three moving dots, and a light passing over the name: working (Carly chats too, while the last message is yours)
 - Blue dot: something finished there that you haven't looked at, or you marked it unread. It shows once the chat stops working.
 - Orange dot: an agent is waiting on you
 - Pencil: you typed a message there and haven't sent it. It is hidden in the tab you are in, and while you hover (the card says "Unsent draft"). A sleeping chat keeps the pencil it had. Only Tern's own chats have it, not `claude` in a plain terminal.
-- Pull request icon: the PR this chat is about, in Linear's icons and colors (draft, open, closed, merged). A red dot on it means a check failed or changes were requested, a yellow one that checks are running, a green one that it is approved and can be merged. It opens up to its number under the pointer. Click it to open the PR. See [Pull requests and tickets](#pull-requests-and-tickets).
-- Linear logo: the chat's ticket. It opens up to the ticket's number under the pointer. Click it to open the ticket in Linear.
-- Diff, while you hover a tab with a PR: opens the PR's diff in Linear, in a split next to the chat.
+- Pull request icon: one per tab, for the tab's PR that is easiest to unblock, in GitHub's colors: its shape and color are the PR's state (green open, gray draft, yellow queued, purple merged, red closed). A dot on an open PR's icon gives its status: green ready to merge, yellow checks running, red checks failing or merge conflicts, orange comments to resolve, blue needs approval. A tab with several PRs gets a thin bar under the icon, split by how many PRs are in each state. Click it to open the list of the tab's PRs; the hover card lists their statuses too. See [Pull requests and tickets](#pull-requests-and-tickets).
+- Linear logos: the tickets the tab's panes are about. Each opens up to its number under the pointer; click one to open the ticket in Linear. Up to two show on the row, with `+N` for the rest.
+- Diff, while you hover a tab with a PR: opens the diff of the PR the icon shows, where **Open PRs in** (right-click menu) says. Right-click > **Show Diff button** turns it off for every tab.
+- PR links: clicking a GitHub PR link anywhere in Tern (an agent's reply, an omp-refs chip, a terminal) opens it where **Open PRs in** says. With Tern chosen, the PR opens in Tern's GitHub view as a floating card over the chat, and choosing Tern also turns on Tern's own **Open GitHub pages in Tern**, which the view needs. ⌥-click opens it Tern's own way.
 - A tab's color goes on its name, blue dot and working dots
 - Click a row to go to its tab, or a session's name to fold it. A folded session keeps its dot if something inside is unread.
 - Drag a tab to reorder it, or into another session. Dropping it on a session's name puts it first there.
@@ -32,18 +33,20 @@ CPU and RAM cover the tab's programs and everything they started. 100% CPU is on
 
 ## Pull requests and tickets
 
-A chat is linked to a PR and a ticket by the first of these that fits, and keeps its link until a better one turns up:
+A chat is linked to PRs and tickets by the first of these that fits, and keeps its link until a better one turns up:
 
-1. What you set with right-click > **Link PR or ticket…**: a PR link or number, or a ticket like `SW-1234`. Empty goes back to automatic, and `none` means no link.
-2. The branch of the worktree it is in, or a ticket in the worktree's folder name (`ironsite-sw5841`).
+1. What you set with right-click > **Link PR or ticket…**: one or more PR links or numbers and tickets like `SW-1234`, separated by spaces or commas. Empty goes back to automatic, and `none` means no link.
+2. The branch of the worktree it is in, or a ticket in the worktree's folder name (`ironsite-sw5841`) or the chat's name.
 3. The branch it switched the main checkout to. Only the chat that was working at that moment gets it. If two were, neither does.
 4. A ticket in the chat's name.
 
-GitHub is asked about all linked PRs in one request, once a minute, when a link changes, and when you hover. It uses the [GitHub CLI](https://cli.github.com), so `gh auth login` has to be done once. Linear is never asked: the ticket is only a link, and its title comes from the comment Linear's bot leaves on the PR, so a ticket without a PR shows just its number. Its workspace and the ticket prefix are at the top of `links.luau`.
+An omp chat also shows the PRs of every branch it or its subagents committed to (such as a stack it worked on from another branch), as recorded by the pr-watch omp extension in `~/.omp/state/pr-watch/<session id>.jsonl`. Without pr-watch, only the link above counts. A manual link is the final word and turns these off for that pane.
 
-A tab with several chats shows the link of the one in front.
+GitHub is asked about all linked PRs and worked-on branches in one request, once a minute, when a link changes, and when you hover. A branch, ticket or commit can match several pull requests (a stack), and all of them are shown. It uses the [GitHub CLI](https://cli.github.com), so `gh auth login` has to be done once. Linear is never asked: the ticket is only a link, and its title comes from the comment Linear's bot leaves on the PR, so a ticket without a PR shows just its number. Its workspace and the ticket prefix are at the top of `links.luau`.
 
-Clicking either icon opens your browser. Right-click > **PR #123** or **SW-1234** lets you choose between your browser and Tern, a split next to the chat: PRs in Tern's own GitHub view, tickets and diffs in Tern's browser, which needs its own sign-in to Linear. The diff is in the ticket's menu, or in the PR's if there is no ticket.
+A tab shows the PRs and tickets of all its chat panes, with duplicates removed, easiest to unblock first: ready to merge, approved with checks running, approved with failing checks, approved with merge conflicts, comments to resolve (unresolved review threads or changes requested), needs approval, draft, queued, merged, closed. A failing **Approvals** check (Ironsite's own approval rules) counts as needing approval, so that failure alone doesn't count as failing checks. The hover card lists the first several PRs with their statuses and every ticket. Click the PR icon (or right-click > **Pull requests (N)…**) for the full list: each PR shows its status, merge conflicts, checks, reviews and unresolved comments, and the checks failing on an open PR with what each says (the Approvals check names who it waits on). Clicking a PR, or a row's **Diff** button, opens it where **Open PRs in** says: its diff on Linear's review page (`linear.review`, the default) or GitHub's files page in your browser, or Tern's own GitHub view in a split next to the chat that owns it. Right-click > **Show PRs** hides open, draft, queued, merged or closed PRs from every tab.
+
+Clicking a ticket logo opens the ticket in your browser. Right-click shows a submenu for each ticket to open it in your browser or in Tern. Right-click > **Show Linear tickets** turns tickets off for every tab, leaving PRs only.
 
 ## Following Claude into a worktree
 

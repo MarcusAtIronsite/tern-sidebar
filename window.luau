@@ -16,6 +16,15 @@ local folders: { [string]: string } = tern.kv.get("folders") or {}
 -- Chats with an unsent message, by pane id. Kept because a sleeping chat can't be read:
 -- it holds on to what it showed last. Only whether there is one, never its text.
 local drafts: { [string]: boolean } = tern.kv.get("drafts") or {}
+-- Where a PR opens when clicked: its diff on Linear's review page or GitHub's files page in
+-- your browser, or Tern's own GitHub view beside the chat.
+local diff_target: string = tern.kv.get("diff_target") or "linear"
+-- Whether tabs show their Linear tickets; off leaves PRs only.
+local show_tickets: boolean = tern.kv.get("show_tickets") ~= false
+-- Whether a tab with a PR shows the Diff button on hover.
+local show_diff: boolean = tern.kv.get("show_diff") ~= false
+-- PR states hidden from every tab (open, draft, merging, merged, closed), by right-click > Show PRs.
+local hidden_prs: { [string]: boolean } = tern.kv.get("hidden_prs") or {}
 local last_tab: number? = nil
 local last_model = ""
 
@@ -106,30 +115,132 @@ local function read_drafts(cx, panes)
 	end
 end
 
+-- Branches each chat's omp session and its subagents committed to, as the pr-watch
+-- extension records them in ~/.omp/state/pr-watch/<root session id>.jsonl, so a pane
+-- that worked on a stack shows those PRs even when its current branch has none.
+local READ_S = 5
+local REGISTRY_MAX = 1024 * 1024
+local REGISTRY_DIR = (tern.getenv("HOME") or "") .. "/.omp/state/pr-watch/"
+local last_read = 0
+local worked: { [string]: { { repo: string, branch: string } } } = {}
+
+-- A subagent's session file sits in its root's folder, so the root id is the first
+-- path segment named <timestamp>_<uuid>.
+local function root_session(file: string): string?
+	for segment in string.gmatch(file, "[^/]+") do
+		local id, rest = string.match(segment, "^%d%d%d%d%-%d%d%-%d%dT[%d%-]+Z_([%x%-]+)(.*)$")
+		if id and #id == 36 and (rest == "" or rest == ".jsonl") then
+			return id
+		end
+	end
+	return nil
+end
+
+local function read_worked(files: { [string]: string })
+	local now = os.time()
+	if now - last_read < READ_S then
+		return
+	end
+	last_read = now
+	worked = {}
+	for pane, file in files do
+		local root = root_session(file)
+		local ok, text = false, nil
+		if root then
+			ok, text = pcall(tern.fs.read, REGISTRY_DIR .. root .. ".jsonl", REGISTRY_MAX)
+		end
+		if ok then
+			local list, seen = {}, {}
+			for line in string.gmatch(text, "[^\n]+") do
+				-- A line still being appended fails to decode and is skipped until the next read.
+				local fine, record = pcall(tern.json.decode, line)
+				if fine and type(record) == "table" and type(record.repo) == "string" and type(record.branch) == "string" then
+					local key = record.repo .. "#" .. record.branch
+					if not seen[key] then
+						seen[key] = true
+						table.insert(list, { repo = record.repo, branch = record.branch })
+					end
+				end
+			end
+			worked[pane] = list
+		end
+	end
+end
+
+-- A Carly pane has no agent state in cx.session:panes(). It is working while the last
+-- message in its chat is the user's, before Carly's reply lands.
+local function carly_working(cx, pane: number): boolean
+	local ok, block = pcall(function()
+		return cx.session:read(pane, { lines = 1, scrollback = false, max_chars = 8000 })
+	end)
+	if ok and type(block) == "table" and type(block.messages) == "table" then
+		local last = block.messages[#block.messages]
+		return last ~= nil and last.from == "you"
+	end
+	return false
+end
+
 local refresh -- below
 
--- The split a tab's link belongs to: the one in front if it is a chat, else its first chat.
-local function chat_of(tab, panes)
-	local first = nil
+-- Every chat pane in a tab, the one in front first.
+local function chats_of(tab, panes)
+	local front, rest = nil, {}
 	for _, p in panes do
 		if p.tab == tab.id and p.kind == "agent" then
 			if p.pane == tab.pane then
-				return p
+				front = p
+			else
+				table.insert(rest, p)
 			end
-			first = first or p
 		end
 	end
-	return first
+	if front then
+		table.insert(rest, 1, front)
+	end
+	return rest
+end
+
+-- What a tab shows: every pane's PRs and tickets, deduplicated, focused pane first.
+local function links_of(tab, panes)
+	local prs, tickets, seen_pr, seen_ticket = {}, {}, {}, {}
+	for _, chat in chats_of(tab, panes) do
+		local chat_prs, chat_tickets = links.get(chat.pane)
+		for _, pr in chat_prs do
+			local id = (pr.repo or "") .. "#" .. pr.number
+			if not seen_pr[id] and not hidden_prs[pr.state] then
+				seen_pr[id] = true
+				table.insert(prs, {
+					number = pr.number, title = pr.title, state = pr.state, status = pr.status, failed = pr.failed,
+					line = pr.line, repo = pr.repo or "", url = pr.url, base = pr.base, pane = chat.pane,
+				})
+			end
+		end
+		for _, ticket in chat_tickets do
+			if not seen_ticket[ticket.id] then
+				seen_ticket[ticket.id] = true
+				table.insert(tickets, { id = ticket.id, title = ticket.title or "", pane = chat.pane })
+			end
+		end
+	end
+	table.sort(prs, function(a, b)
+		return links.order(a) > links.order(b)
+	end)
+	return prs, tickets
 end
 
 local function build(cx)
 	local agent: { [number]: string } = {}
+	local session_files: { [string]: string } = {}
 	for _, a in cx.agents:list() do
 		agent[a.pane] = a.state
+		if type(a.omp_session_file) == "string" then
+			session_files[tostring(a.pane)] = a.omp_session_file
+		end
 	end
 
 	local panes = cx.session:panes()
 	read_drafts(cx, panes)
+	read_worked(session_files)
 	local info: { [number]: { alert: boolean, state: string, running: boolean, draft: boolean } } = {}
 	for _, p in panes do
 		if p.tab then
@@ -141,7 +252,11 @@ local function build(cx)
 			local program = p.at_prompt == false and p.exited == nil
 			t.running = t.running or p.running ~= nil or program
 			local state = agent[p.pane]
-			if state == "waiting_input" then
+			if p.kind == "carly" then
+				if carly_working(cx, p.pane) then
+					t.state = "working"
+				end
+			elseif state == "waiting_input" then
 				t.state = "waiting"
 			elseif (state == "working" or p.busy) and t.state == "" then
 				t.state = "working"
@@ -155,6 +270,7 @@ local function build(cx)
 			table.insert(chats, {
 				pane = tostring(p.pane), cwd = p.cwd or "", title = p.title or "",
 				busy = agent[p.pane] == "working" or p.busy == true,
+				worked = worked[tostring(p.pane)],
 			})
 		end
 	end
@@ -177,10 +293,16 @@ local function build(cx)
 		local group = by_id[tab.session]
 		if group then
 			local t = info[tab.id] or { alert = false, state = "", running = false, draft = false }
-			local chat = chat_of(tab, panes)
-			local pr, ticket, ticket_title = nil, nil, nil
-			if chat then
-				pr, ticket, ticket_title = links.get(chat.pane)
+			local chats = chats_of(tab, panes)
+			local prs, tickets = links_of(tab, panes)
+			local shown_prs, shown_tickets = {}, {}
+			for _, pr in prs do
+				table.insert(shown_prs, {
+					number = pr.number, title = pr.title, state = pr.state, status = pr.status, line = pr.line, failed = pr.failed,
+				})
+			end
+			for _, ticket in tickets do
+				table.insert(shown_tickets, { id = ticket.id, title = ticket.title })
 			end
 			table.insert(group.tabs, {
 				id = tostring(tab.id),
@@ -193,14 +315,13 @@ local function build(cx)
 				unread = t.alert or marked[tostring(tab.id)] == true,
 				active = tab.pane == focused,
 				draft = t.draft and tab.pane ~= focused, -- not while you are typing it
-				chat = chat ~= nil,
-				pr = if pr then { number = pr.number, title = pr.title, state = pr.state, badge = pr.badge, line = pr.line } else nil,
-				ticket = ticket or "",
-				ticket_title = ticket_title or "",
+				chat = #chats > 0,
+				prs = shown_prs,
+				tickets = if show_tickets then shown_tickets else {},
 			})
 		end
 	end
-	return { groups = groups, usage = usage }
+	return { groups = groups, usage = usage, diff = diff_target, tickets = show_tickets, diff_button = show_diff, hidden = hidden_prs }
 end
 
 function refresh(cx)
@@ -433,26 +554,76 @@ local function open_url(url: string)
 	tern.process.run({ "/usr/bin/open", url }, { timeout_ms = 5000 }, function() end)
 end
 
--- `where` is "tern" for a split next to the chat, else it is your browser.
-local function open_pr(cx, tab, where)
-	local chat = chat_of(tab, cx.session:panes())
-	local pr = chat and links.get(chat.pane)
-	if not chat or not pr then
-		return
-	elseif where ~= "tern" then
-		open_url(pr.url)
-		return
-	end
-	local title = "#" .. pr.number .. " "
-	for _, p in panes_of(cx, tab.id) do
-		if p.kind == "github" and string.sub(p.title, 1, #title) == title then
-			cx.layout:focus(p.pane) -- already open there
-			return
-		end
-	end
-	cx.layout:focus(chat.pane)
-	cx:open(pr.url) -- Tern's own GitHub view, which signs in with gh
+-- A tab's PRs or tickets, with the pane each came from, for opening pages beside it.
+local function pr_at(tab, panes, index): any
+	local prs = links_of(tab, panes)
+	return prs[index or 1]
 end
+
+local function ticket_at(tab, panes, index): any
+	local _, tickets = links_of(tab, panes)
+	return tickets[index or 1]
+end
+
+-- Linear's review address is made from GitHub's.
+local function diff_url(pr): string
+	if diff_target == "github" then
+		return "https://github.com/" .. (pr.repo or "") .. "/pull/" .. pr.number .. "/files"
+	end
+	return (string.gsub(pr.url, "^https://github%.com/", "https://linear.review/"))
+end
+
+-- Tern's GitHub view of a PR as a floating card over `anchor` (the chat it came from), focused so
+-- it grows to the most a float may take (70% of the block it floats over). Tern reuses a GitHub
+-- view already in the tab; one that already floats is only focused.
+-- shortcut: a float until Tern lets plugins open a GitHub view in a glimpse (the card a file opens
+-- in); then cx.github:open(url, { how = "glimpse" }).
+local function glance(cx, anchor: number?, url: string)
+	if anchor then
+		cx.layout:focus(anchor)
+	end
+	cx:open(url)
+	local view = cx.session:focused()
+	local info = view and view ~= anchor and cx.session:pane(view)
+	if not info or info.kind ~= "github" then
+		return
+	end
+	if not info.floating then
+		cx.layout:float(view, anchor, "br", { size = { 0.7, 0.7 } })
+	end
+	cx.layout:focus(view)
+end
+
+-- Opens a tab's PR where "Open PRs in" says: the diff in your browser, or Tern's own GitHub
+-- view (which signs in with gh) as a glance over the chat that has the PR.
+local function open_pr(cx, tab, index)
+	local pr = pr_at(tab, cx.session:panes(), index)
+	if not pr then
+		return
+	elseif diff_target == "tern" then
+		glance(cx, pr.pane, pr.url)
+	else
+		open_url(diff_url(pr))
+	end
+end
+
+-- A GitHub PR link clicked anywhere (a chat, a terminal, an omp-refs chip) opens where "Open PRs
+-- in" says, as the sidebar's own PRs do. ⌥-click keeps Tern's handling. omp-refs writes its links
+-- as omp-refs:<url> where omp can pick links itself.
+tern.route.link(function(link, cx)
+	local url = string.gsub(link.url, "^omp%-refs:", "")
+	local repo, number = string.match(url, "^https://github%.com/([^/]+/[^/]+)/pull/(%d+)")
+	if not repo or link.mods.alt then
+		return nil
+	end
+	local pr = { url = "https://github.com/" .. repo .. "/pull/" .. number, repo = repo, number = number }
+	if diff_target == "tern" then
+		glance(cx, link.pane, pr.url)
+	else
+		open_url(diff_url(pr))
+	end
+	return { handled = true }
+end)
 
 -- The browser split each page was opened in. Linear changes a page's address once it loads,
 -- so the address can't tell.
@@ -479,44 +650,27 @@ local function open_beside(cx, tab, chat: number, url: string)
 	end)
 end
 
-local function open_ticket(cx, tab, where)
-	local chat = chat_of(tab, cx.session:panes())
-	if not chat then
-		return
-	end
-	local _, ticket = links.get(chat.pane)
+local function open_ticket(cx, tab, where, index)
+	local panes = cx.session:panes()
+	local ticket = ticket_at(tab, panes, index)
 	if not ticket then
 		return
 	elseif where == "tern" then
-		open_beside(cx, tab, chat.pane, links.ticket_url(ticket))
+		open_beside(cx, tab, ticket.pane, links.ticket_url(ticket.id))
 	else
-		open_url(links.ticket_url(ticket))
-	end
-end
-
--- The pull request's diff in Linear, which has an address made from GitHub's.
-local function open_diff(cx, tab, where)
-	local chat = chat_of(tab, cx.session:panes())
-	local pr = chat and links.get(chat.pane)
-	if not chat or not pr then
-		return
-	end
-	local url = string.gsub(pr.url, "^https://github%.com/", "https://linear.review/")
-	if where == "tern" then
-		open_beside(cx, tab, chat.pane, url)
-	else
-		open_url(url)
+		open_url(links.ticket_url(ticket.id))
 	end
 end
 
 local function link_tab(cx, tab)
-	local chat = chat_of(tab, cx.session:panes())
+	local chats = chats_of(tab, cx.session:panes())
+	local chat = chats[1]
 	if not chat then
 		return
 	end
 	cx:prompt({
 		value = links.typed(chat.pane),
-		placeholder = "PR link or number, or ticket like SW-1234 (empty: automatic, none: no link)",
+		placeholder = "PR links or numbers, tickets like SW-1234 (separate with spaces or commas; empty: automatic, none: no link)",
 		icon = "link",
 		action = "link",
 	}):next(function(answer, _err, later)
@@ -627,9 +781,37 @@ local on_tab = {
 	end,
 	read = mark_read,
 	rename = rename_tab,
-	pr = open_pr,
-	ticket = open_ticket,
-	diff = open_diff,
+	pr = function(cx, tab, arg)
+		open_pr(cx, tab, tonumber(arg) or 1)
+	end,
+	ticket = function(cx, tab, arg)
+		local where, index = string.match(arg or "", "^(%w*):?(%d*)$")
+		open_ticket(cx, tab, where, tonumber(index) or 1)
+	end,
+	["diff-target"] = function(cx, _tab, arg)
+		if arg == "linear" or arg == "github" or arg == "tern" then
+			diff_target = arg
+			tern.kv.set("diff_target", diff_target)
+			if arg == "tern" then
+				-- Tern's GitHub view only opens while Tern's own "Open GitHub pages in Tern" is on.
+				cx.settings:set("github_links", true)
+			end
+		end
+	end,
+	tickets = function()
+		show_tickets = not show_tickets
+		tern.kv.set("show_tickets", show_tickets)
+	end,
+	["diff-button"] = function()
+		show_diff = not show_diff
+		tern.kv.set("show_diff", show_diff)
+	end,
+	["pr-state"] = function(_cx, _tab, state)
+		if state == "open" or state == "draft" or state == "merging" or state == "merged" or state == "closed" then
+			hidden_prs[state] = not hidden_prs[state] or nil
+			tern.kv.set("hidden_prs", hidden_prs)
+		end
+	end,
 	link = link_tab,
 	close = close_tab,
 	hover = hover,

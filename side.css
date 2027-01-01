@@ -286,6 +286,12 @@
 }
 /* The ticket: Linear's logo, which opens up to its number under the pointer, over the end of the name.
    The diff button works the same, but only shows while the pointer is on the row. */
+.tickets,
+.prs {
+	flex: none;
+	display: flex;
+	align-items: center;
+}
 .tk,
 .df {
 	display: none;
@@ -307,6 +313,21 @@
 .row:hover .df.on {
 	display: flex;
 }
+/* More PRs or tickets than fit on the row; the rest are in the right-click menu. */
+.tk-more,
+.pr-more {
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	min-width: 16px;
+	height: 20px;
+	margin: 0 -3px;
+	color: var(--t3);
+	font-size: 11px;
+	font-weight: 500;
+	pointer-events: none;
+}
 .tk:hover,
 .df:hover {
 	background: var(--fill-3);
@@ -323,8 +344,7 @@
 	pointer-events: none;
 }
 .tk-name,
-.df-name,
-.pr-name {
+.df-name {
 	flex: none;
 	max-width: 0;
 	opacity: 0;
@@ -336,24 +356,25 @@
 		opacity 0.15s var(--ease);
 }
 .tk:hover,
-.df:hover,
-.pr:hover {
+.df:hover {
 	padding: 0 6px;
 }
 .tk:hover .tk-name,
-.df:hover .df-name,
-.pr:hover .pr-name {
+.df:hover .df-name {
 	max-width: 60px;
 	margin-left: 5px;
 	opacity: 1;
 }
-/* The pull request, in Linear's colors. A dot in its corner: checks running or failed. */
+/* The easiest PR to unblock: its state's icon in GitHub's color, a dot for what blocks it, and a
+   bar of every PR's state when there are several. */
 .pr {
 	display: none;
-	flex: none;
 	position: relative;
+	flex: none;
+	flex-direction: column;
 	align-items: center;
 	justify-content: center;
+	gap: 2px;
 	min-width: 20px;
 	height: 20px;
 	margin: 0 -3px; /* room to click, without pushing the name */
@@ -365,11 +386,6 @@
 }
 .pr:hover {
 	background: var(--fill-3);
-}
-.pr-name {
-	color: var(--t1);
-	font-size: 12px;
-	font-weight: 500;
 }
 .pr-i,
 .pr-i svg {
@@ -386,39 +402,75 @@
 	height: 11px;
 	pointer-events: none;
 }
-.s-draft { --pr: #9c9d9f; }
-.s-open { --pr: #27a644; }
-.s-merging,
-.s-merged { --pr: #5f6ad3; }
-.s-closed { --pr: #f34f52; }
+/* GitHub's (Primer's) pull request colors. */
+.s-draft { --pr: light-dark(#59636e, #9198a1); }
+.s-open { --pr: light-dark(#1a7f37, #3fb950); }
+.s-merging { --pr: light-dark(#9a6700, #d29922); }
+.s-merged { --pr: light-dark(#8250df, #ab7df8); }
+.s-closed { --pr: light-dark(#d1242f, #f85149); }
+/* An open PR's status, as a dot on its icon: green can merge, the rest say what blocks it. */
+.u-ready { --dot: light-dark(#1a7f37, #3fb950); }
+.u-waiting { --dot: light-dark(#9a6700, #d29922); }
+.u-ci { --dot: light-dark(#d1242f, #f85149); }
+.u-comments { --dot: light-dark(#bc4c00, #db6d28); }
+.u-review { --dot: light-dark(#0969da, #4493f8); }
+.u-conflicts { --dot: light-dark(#d1242f, #f85149); }
 .pr,
-.tip-pr-i {
+.tip-pr-i,
+.pr-state {
 	color: var(--pr, var(--t2)); /* the ticket has no state */
 }
-.pr-b {
+.pr-bar,
+.pr-bar svg {
+	display: block;
+	width: 16px;
+	height: 2px;
+	pointer-events: none;
+}
+.pr-bar rect {
+	fill: var(--pr);
+}
+.pr-bar .s-merged,
+.pr-bar .s-closed {
+	fill-opacity: 0.5;
+}
+.pr-dot {
 	display: none;
 	position: absolute;
-	top: 2px;
-	left: 13px; /* the icon's corner */
+	top: 1px;
+	right: 1px;
 	width: 5px;
 	height: 5px;
 	border-radius: 50%;
+	background: var(--dot);
 	pointer-events: none;
 }
-.pr:hover .pr-b {
-	left: 15px;
-}
-.b-bad .pr-b {
+.pr-dot.u-ready,
+.pr-dot.u-waiting,
+.pr-dot.u-ci,
+.pr-dot.u-comments,
+.pr-dot.u-review,
+.pr-dot.u-conflicts {
 	display: block;
-	background: #f34f52;
 }
-.b-ready .pr-b {
-	display: block;
-	background: #27a644;
+/* Read by screen readers, not drawn. */
+.sr {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	opacity: 0;
+	white-space: nowrap;
+	pointer-events: none;
 }
-.b-busy .pr-b {
-	display: block;
-	background: #eab308;
+/* The same dot in the PR list, on its logo's corner (the item's padding plus the logo's offset). */
+.menu-item.tall {
+	position: relative;
+}
+.menu-item .pr-dot {
+	top: 6px;
+	right: auto;
+	left: 19px;
 }
 /* A pencil for an unsent message, in the ×'s place until the pointer is on the row. */
 .draft {
@@ -486,12 +538,32 @@
 	color: var(--t3);
 	font-size: 12px;
 }
+.tip-prs,
+.tip-tks {
+	display: flex;
+	flex-direction: column;
+	gap: 3px;
+	margin-top: 3px;
+}
+.tip-pr-block {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
 .tip-pr {
 	display: flex;
+	position: relative;
 	align-items: center;
 	gap: 6px;
-	margin-top: 3px;
 	font-size: 12px;
+}
+.tip-pr .pr-dot {
+	top: 0;
+	right: auto;
+	left: 8px;
+}
+.tip-ticket {
+	color: var(--t2);
 }
 .tip-pr-v {
 	min-width: 0;
@@ -503,6 +575,10 @@
 	padding-left: 17px; /* under the title */
 	color: var(--t2);
 	font-size: 12px;
+}
+.tip-line.bad,
+.menu-sub.bad {
+	color: var(--bad);
 }
 .tip-draft {
 	display: flex;
@@ -622,6 +698,43 @@
 .menu-name {
 	flex: 1;
 }
+/* The PR list can hold a whole stack, so its rows stop at the window's width, and it scrolls
+   when it is taller than the window. */
+.pr-menu {
+	max-width: 520px;
+	overflow-y: auto;
+}
+.pr-menu .menu-name {
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+/* A PR in the list: its title, then its state, checks and reviews under it. */
+.menu-item.tall {
+	flex: none; /* a window-fitted menu would squeeze rows into each other */
+	align-items: flex-start;
+	height: auto;
+	min-height: var(--menu-row);
+	padding-block: 5px;
+}
+.menu-item.tall .menu-logo {
+	margin-top: 3px;
+}
+.menu-col {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	gap: 1px;
+	min-width: 0;
+}
+.menu-col .menu-name {
+	flex: none;
+}
+.menu-sub {
+	overflow: hidden;
+	color: var(--t2);
+	font-size: 12px;
+	text-overflow: ellipsis;
+}
 .menu-end,
 .menu-end .ico {
 	display: block;
@@ -629,4 +742,7 @@
 	width: 11px;
 	height: 11px;
 	color: var(--t3);
+}
+.menu-end.unchecked {
+	visibility: hidden;
 }

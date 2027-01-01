@@ -1,12 +1,18 @@
 -- The panel itself: draws the model from window.luau, one row per tab, and its menus.
 
+type Check = { name: string, title: string }
+type Pr = { number: number, title: string, state: string, status: string, line: string, failed: { Check }? }
+type Ticket = { id: string, title: string }
 type Tab = {
 	id: string, label: string, color: string, state: string, path: string, keys: string,
 	running: boolean, unread: boolean, active: boolean, draft: boolean,
-	chat: boolean, ticket: string, ticket_title: string, pr: { number: number, title: string, state: string, badge: string, line: string }?,
+	chat: boolean, prs: { Pr }, tickets: { Ticket },
 }
 type Group = { id: string, name: string, locked: boolean, collapsed: boolean, tabs: { Tab } }
-type Model = { groups: { Group }, usage: { id: string, cpu: string, memory: string, path: string? }? }
+type Model = {
+	groups: { Group }, usage: { id: string, cpu: string, memory: string, path: string? }?, diff: string?, tickets: boolean?,
+	diff_button: boolean?, hidden: { [string]: boolean }?,
+}
 
 local COLORS = { "red", "orange", "yellow", "green", "teal", "blue", "purple", "pink" }
 
@@ -15,9 +21,37 @@ local tabs: { [string]: { tab: Tab, group: Group, index: number } } = {} -- by r
 local heads: { [string]: Group } = {} -- by header key
 local shape = ""
 local usage: any = nil
+local diff_pref = "linear" -- where a clicked PR opens: "linear", "github" or "tern"
+local show_tickets = true
+local show_diff = true
+local hidden_states: { [string]: boolean } = {} -- PR states no tab shows
+local MAX_TICKETS = 2
+local MAX_TIP_PRS = 8 -- tooltip rows; the PR list has them all
+local MAX_FAILED = 3 -- failing checks listed under a PR
+-- What each status (links.luau's status_of) says.
+local STATUS_NAMES = {
+	ready = "Ready to merge", waiting = "Approved, checks running", ci = "Approved, checks failing", conflicts = "Approved, has conflicts",
+	comments = "Comments to resolve", review = "Needs approval", draft = "Draft", queued = "Queued",
+	merged = "Merged", closed = "Closed",
+}
+local SHOWN_STATES = { { "open", "Open" }, { "draft", "Draft" }, { "merging", "Queued" }, { "merged", "Merged" }, { "closed", "Closed" } }
+
+-- A PR's failing checks, each with what the check says about itself (the Approvals check
+-- names who it waits on).
+local function failed_lines(pr: Pr): { string }
+	local lines = {}
+	for i, check in pr.failed or {} do
+		if i > MAX_FAILED then
+			table.insert(lines, "+" .. (#(pr.failed :: { Check }) - MAX_FAILED) .. " more failing")
+			break
+		end
+		table.insert(lines, "✕ " .. check.name .. (if check.title ~= "" then " — " .. check.title else ""))
+	end
+	return lines
+end
 
 -- Drawn after Linear's pull request icons, on a 14 by 14 grid. "merging" (in the merge queue)
--- is a guess: the open one in the merged one's color.
+-- follows GitHub's merge queue octicon: commits trailing toward the ring they join.
 local function pr_svg(body: string): string
 	return '<svg viewBox="0 0 14 14" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">'
 		.. body .. "</svg>"
@@ -27,7 +61,8 @@ local START = '<circle cx="2.5" cy="2.5" r="1.7"/><path d="M2.5 4.4V13.2"/>'
 local OPEN = pr_svg(START .. CURVE .. '9.6"/><circle cx="11.5" cy="11.5" r="1.7"/>')
 local PR_ICONS = {
 	open = OPEN,
-	merging = OPEN,
+	merging = pr_svg('<circle cx="3" cy="2.6" r="1.1" fill="currentColor" stroke="none"/><path d="M3 6.6V9.6"/><circle cx="3" cy="11.5" r="1.7"/>'
+		.. '<circle cx="6.7" cy="5" r="1.1" fill="currentColor" stroke="none"/><circle cx="11" cy="7.2" r="1.9"/>'),
 	draft = pr_svg(START .. CURVE .. '6.8"/><path d="M8.5 9.8L6.9 11.5L8.5 13.2M11.6 9.8L13.2 11.5L11.6 13.2"/>'),
 	closed = pr_svg('<path d="M.9 .9L4.1 4.1M4.1 .9L.9 4.1M2.5 7.3V13.2"/>' .. CURVE .. '9.6"/><circle cx="11.5" cy="11.5" r="1.7"/>'),
 	merged = pr_svg('<circle cx="2.5" cy="2.5" r="1.7" fill="currentColor"/><path d="M2.5 4.4V13.2"/>' .. CURVE
@@ -46,6 +81,25 @@ local function draw_pr(ui, key: string, state: string)
 	end
 end
 
+-- Under a tab's PR icon when it has several: each state's share of a 16 by 2 bar, colored by
+-- side.css's .s- rules.
+local function state_bar(prs: { Pr }): string
+	local counts = {}
+	for _, pr in prs do
+		counts[pr.state] = (counts[pr.state] or 0) + 1
+	end
+	local parts, at = {}, 0
+	for _, s in SHOWN_STATES do
+		local c = counts[s[1]]
+		if c then
+			local w = 16 * c / #prs
+			table.insert(parts, string.format('<rect class="s-%s" x="%g" width="%g" height="2" rx="1"/>', s[1], at, math.max(w - 1, 1)))
+			at += w
+		end
+	end
+	return '<svg viewBox="0 0 16 2" width="16" height="2">' .. table.concat(parts) .. "</svg>"
+end
+
 local TIP_MS = 350
 local SUB_MS = 250
 local over: string? = nil -- the row key under the pointer
@@ -53,7 +107,7 @@ local tip_timer: number? = nil
 local tip_open = false
 
 -- The open right-click menu of a tab: its row, its items, and the item whose submenu is open.
-local menu: { key: string, items: { any }, sub: number?, focus: string }? = nil
+local menu: { key: string, items: { any }, sub: number?, focus: string, left: {}? }? = nil
 local sub_timer: number? = nil
 
 local function hide_menu(ui)
@@ -91,15 +145,6 @@ local function fill_tip(ui)
 	local path = if mine and mine.path then mine.path else t.path
 	ui.text("tip:path", path)
 	ui.classes("tip:path", if path == "" then "gone" else "tip-path")
-	ui.classes("tip:pr", if t.pr then "tip-pr s-" .. t.pr.state else "gone")
-	ui.classes("tip:line", if t.pr and t.pr.line ~= "" then "tip-line" else "gone")
-	if t.pr then
-		draw_pr(ui, "tip:pr:i", t.pr.state)
-		ui.text("tip:pr:v", "#" .. t.pr.number .. " " .. t.pr.title)
-		ui.text("tip:line", t.pr.line)
-	end
-	ui.text("tip:ticket:v", t.ticket .. (if t.ticket_title ~= "" then " " .. t.ticket_title else ""))
-	ui.classes("tip:ticket", if t.ticket == "" then "gone" else "tip-pr")
 	ui.classes("tip:draft", if t.draft then "tip-draft" else "gone")
 	for name, value in { cpu = if mine then mine.cpu else "–", ram = if mine then mine.memory else "–" } do
 		ui.text("tip:" .. name .. ":v", value)
@@ -113,23 +158,84 @@ local function show_tip(ui, key: string)
 		return
 	end
 	tip_open = true
-	drawn["tip:pr:i"] = nil
+	local stale = {}
+	for k in drawn do
+		if string.sub(k, 1, 4) == "tip:" then
+			table.insert(stale, k)
+		end
+	end
+	for _, k in stale do
+		drawn[k] = nil
+	end
+	local t = tabs[key].tab
 	ui.el("tip", "", "div")
 	ui.classes("tip", "tip")
 	ui.attr("tip", "role", "tooltip")
 	for _, part in { { "tip:top", "tip", "div", "tip-top" }, { "tip:name", "tip:top", "span", "tip-name" },
-		{ "tip:keys", "tip:top", "span", "tip-keys" }, { "tip:path", "tip", "div", "tip-path" },
-		{ "tip:pr", "tip", "div", "gone" }, { "tip:pr:i", "tip:pr", "span", "tip-pr-i" }, { "tip:pr:v", "tip:pr", "span", "tip-pr-v" },
-		{ "tip:line", "tip", "div", "gone" }, { "tip:ticket", "tip", "div", "gone" },
-		{ "tip:ticket:i", "tip:ticket", "span", "tip-pr-i" }, { "tip:ticket:v", "tip:ticket", "span", "tip-pr-v" },
-		{ "tip:draft", "tip", "div", "gone" }, { "tip:draft:i", "tip:draft", "span", "tip-pen" }, { "tip:draft:v", "tip:draft", "span", "" },
+		{ "tip:keys", "tip:top", "span", "tip-keys" }, { "tip:path", "tip", "div", "tip-path" } } do
+		ui.el(part[1], part[2], part[3])
+		ui.classes(part[1], part[4])
+	end
+	ui.el("tip:prs", "tip", "div")
+	ui.classes("tip:prs", if #t.prs > 0 then "tip-prs" else "gone")
+	local shown_prs = math.min(#t.prs, MAX_TIP_PRS)
+	for i = 1, shown_prs do
+		local pr = t.prs[i]
+		local block = "tip:pr:" .. i
+		ui.el(block, "tip:prs", "div")
+		ui.classes(block, "tip-pr-block")
+		local row_key = block .. ":row"
+		ui.el(row_key, block, "span")
+		ui.classes(row_key, "tip-pr s-" .. pr.state)
+		local icon = row_key .. ":i"
+		ui.el(icon, row_key, "span")
+		ui.classes(icon, "tip-pr-i")
+		draw_pr(ui, icon, pr.state)
+		ui.el(row_key .. ":st", row_key, "span")
+		ui.classes(row_key .. ":st", "pr-dot u-" .. pr.status)
+		local value = row_key .. ":v"
+		ui.el(value, row_key, "span")
+		ui.classes(value, "tip-pr-v")
+		ui.text(value, "#" .. pr.number .. " " .. pr.title)
+		local line = block .. ":line"
+		ui.el(line, block, "div")
+		ui.classes(line, "tip-line")
+		ui.text(line, STATUS_NAMES[pr.status] .. (if pr.line ~= "" then " · " .. pr.line else ""))
+		for j, text in failed_lines(pr) do
+			local line = block .. ":f" .. j
+			ui.el(line, block, "div")
+			ui.classes(line, "tip-line bad")
+			ui.text(line, text)
+		end
+	end
+	if #t.prs > shown_prs then
+		ui.el("tip:pr-more", "tip:prs", "div")
+		ui.classes("tip:pr-more", "tip-line")
+		ui.text("tip:pr-more", "+" .. (#t.prs - shown_prs) .. " more; click the PR icon for the list")
+	end
+	ui.el("tip:tks", "tip", "div")
+	ui.classes("tip:tks", if #t.tickets > 0 then "tip-tks" else "gone")
+	for i, ticket in t.tickets do
+		local row_key = "tip:tk:" .. i
+		ui.el(row_key, "tip:tks", "div")
+		ui.classes(row_key, "tip-pr tip-ticket")
+		local icon = row_key .. ":i"
+		ui.el(icon, row_key, "span")
+		ui.classes(icon, "tip-pr-i")
+		ui.svg(icon, LINEAR)
+		local value = row_key .. ":v"
+		ui.el(value, row_key, "span")
+		ui.classes(value, "tip-pr-v")
+		ui.text(value, ticket.id .. (if ticket.title ~= "" then " " .. ticket.title else ""))
+	end
+	for _, part in { { "tip:draft", "tip", "div", "gone" }, { "tip:draft:i", "tip:draft", "span", "tip-pen" },
+		{ "tip:draft:v", "tip:draft", "span", "" },
 		{ "tip:use", "tip", "div", "tip-use" }, { "tip:cpu", "tip:use", "span", "tip-fig" }, { "tip:ram", "tip:use", "span", "tip-fig" },
 		{ "tip:cpu:i", "tip:cpu", "span", "tip-ico" }, { "tip:cpu:v", "tip:cpu", "span", "tip-v" },
 		{ "tip:ram:i", "tip:ram", "span", "tip-ico" }, { "tip:ram:v", "tip:ram", "span", "tip-v" } } do
 		ui.el(part[1], part[2], part[3])
 		ui.classes(part[1], part[4])
 	end
-	ui.svg("tip:ticket:i", LINEAR)
 	ui.icon("tip:draft:i", "pen")
 	ui.text("tip:draft:v", "Unsent draft")
 	ui.icon("tip:cpu:i", "cpu")
@@ -146,7 +252,7 @@ local function shape_of(model: Model): string
 	for _, g in model.groups do
 		table.insert(parts, "g" .. g.id)
 		for _, t in g.tabs do
-			table.insert(parts, t.id)
+			table.insert(parts, t.id .. ":" .. #t.tickets)
 		end
 	end
 	return table.concat(parts, ",")
@@ -172,6 +278,10 @@ end
 
 local function fill(ui, model: Model)
 	groups, tabs, heads, usage = model.groups, {}, {}, model.usage
+	diff_pref = model.diff or "linear"
+	show_tickets = model.tickets ~= false
+	show_diff = model.diff_button ~= false
+	hidden_states = model.hidden or {}
 	for _, g in model.groups do
 		heads["head:" .. g.id] = g
 		ui.text("name:" .. g.id, g.name)
@@ -191,15 +301,37 @@ local function fill(ui, model: Model)
 					.. (if t.color ~= "" then " tint c-" .. t.color else "")
 			)
 			ui.text("label:" .. t.id, t.label)
-			set_classes(ui, "tk:" .. t.id, if t.ticket ~= "" then "tk on" else "tk")
-			ui.text("tkn:" .. t.id, "#" .. (string.match(t.ticket, "%d+$") or ""))
-			ui.attr("tk:" .. t.id, "aria-label", "Open ticket " .. t.ticket)
-			set_classes(ui, "df:" .. t.id, if t.pr then "df on" else "df")
-			set_classes(ui, "pr:" .. t.id, if t.pr then "pr on s-" .. t.pr.state .. " b-" .. t.pr.badge else "pr")
-			if t.pr then
-				draw_pr(ui, "pri:" .. t.id, t.pr.state)
-				ui.text("prn:" .. t.id, "#" .. t.pr.number)
-				ui.attr("pr:" .. t.id, "aria-label", "Open pull request " .. t.pr.number .. ", " .. t.pr.state .. (if t.pr.line ~= "" then ", " .. t.pr.line else ""))
+			for i, ticket in t.tickets do
+				if i <= MAX_TICKETS then
+					local prefix = t.id .. ":" .. i
+					set_classes(ui, "tk:" .. prefix, "tk on")
+					ui.text("tkn:" .. prefix, "#" .. (string.match(ticket.id, "%d+$") or ""))
+				end
+			end
+			if #t.tickets > MAX_TICKETS then
+				ui.text("tkm:" .. t.id, "+" .. (#t.tickets - MAX_TICKETS))
+			end
+			local has_prs = #t.prs > 0
+			set_classes(ui, "df:" .. t.id, if has_prs and show_diff then "df on" else "df")
+			if has_prs then
+				local first = t.prs[1] -- the easiest to unblock
+				set_classes(ui, "pr:" .. t.id, "pr on s-" .. first.state)
+				draw_pr(ui, "pri:" .. t.id, first.state)
+				set_classes(ui, "prdot:" .. t.id, "pr-dot u-" .. first.status)
+				local several = #t.prs > 1
+				set_classes(ui, "prbar:" .. t.id, if several then "pr-bar" else "pr-bar gone")
+				local bar = if several then state_bar(t.prs) else ""
+				if several and drawn["prbar:" .. t.id] ~= bar then
+					drawn["prbar:" .. t.id] = bar
+					ui.svg("prbar:" .. t.id, bar)
+				end
+				-- Hidden text, not aria-label: Tern shows an aria-label as a tooltip over the hover card.
+				ui.text("prl:" .. t.id, if several then
+					"Open list of " .. #t.prs .. " pull requests, first #" .. first.number .. ", " .. STATUS_NAMES[first.status]
+				else
+					"Open pull request " .. first.number .. ", " .. STATUS_NAMES[first.status] .. (if first.line ~= "" then ", " .. first.line else ""))
+			else
+				set_classes(ui, "pr:" .. t.id, "pr")
 			end
 			set_classes(ui, "draft:" .. t.id, if t.draft then "draft on" else "draft")
 			ui.attr(key, "aria-label", t.label .. (if t.state == "working" then ", working" elseif t.unread then ", unread" else "")
@@ -275,21 +407,28 @@ local function build(ui, model: Model)
 			add(ui, "label:" .. t.id, key, "span", "label")
 			add(ui, "df:" .. t.id, key, "span")
 			ui.attr("df:" .. t.id, "role", "button")
-			ui.attr("df:" .. t.id, "aria-label", "Open the diff in Linear")
 			add(ui, "dfi:" .. t.id, "df:" .. t.id, "span", "df-icon")
 			ui.icon("dfi:" .. t.id, "diff")
 			add(ui, "dfn:" .. t.id, "df:" .. t.id, "span", "df-name")
 			ui.text("dfn:" .. t.id, "Diff")
-			add(ui, "tk:" .. t.id, key, "span")
-			ui.attr("tk:" .. t.id, "role", "button")
-			add(ui, "tkh:" .. t.id, "tk:" .. t.id, "span", "tk-logo")
-			ui.svg("tkh:" .. t.id, LINEAR)
-			add(ui, "tkn:" .. t.id, "tk:" .. t.id, "span", "tk-name")
+			add(ui, "tks:" .. t.id, key, "span", "tickets")
+			for i = 1, math.min(#t.tickets, MAX_TICKETS) do
+				local prefix = t.id .. ":" .. i
+				add(ui, "tk:" .. prefix, "tks:" .. t.id, "span")
+				ui.attr("tk:" .. prefix, "role", "button")
+				add(ui, "tkh:" .. prefix, "tk:" .. prefix, "span", "tk-logo")
+				ui.svg("tkh:" .. prefix, LINEAR)
+				add(ui, "tkn:" .. prefix, "tk:" .. prefix, "span", "tk-name")
+			end
+			if #t.tickets > MAX_TICKETS then
+				add(ui, "tkm:" .. t.id, "tks:" .. t.id, "span", "tk-more")
+			end
 			add(ui, "pr:" .. t.id, key, "span")
 			ui.attr("pr:" .. t.id, "role", "button")
 			add(ui, "pri:" .. t.id, "pr:" .. t.id, "span", "pr-i")
-			add(ui, "prn:" .. t.id, "pr:" .. t.id, "span", "pr-name")
-			add(ui, "prb:" .. t.id, "pr:" .. t.id, "span", "pr-b")
+			add(ui, "prbar:" .. t.id, "pr:" .. t.id, "span", "pr-bar gone")
+			add(ui, "prdot:" .. t.id, "pr:" .. t.id, "span", "pr-dot")
+			add(ui, "prl:" .. t.id, "pr:" .. t.id, "span", "sr")
 			add(ui, "draft:" .. t.id, key, "span")
 			ui.icon("draft:" .. t.id, "pen")
 			add(ui, "close:" .. t.id, key, "span", "act close")
@@ -314,16 +453,37 @@ local function lock_row(g: Group)
 	return if g.locked then { id = "s:unlock", label = "Unlock session" } else { id = "s:lock", label = "Lock session" }
 end
 
-local function open_items(kind: string, what: string): { any }
+local function open_items(kind: string, what: string, index: number): { any }
 	return {
-		{ id = kind .. "=tern", label = "Open " .. what .. " in Tern" },
-		{ id = kind .. "=browser", label = "Open " .. what .. " in browser" },
+		{ id = kind .. "=tern:" .. index, label = "Open " .. what .. " in Tern" },
+		{ id = kind .. "=browser:" .. index, label = "Open " .. what .. " in browser" },
 	}
 end
 
-local function add_diff(items: { any })
-	table.insert(items, "-")
-	table.move(open_items("diff", "diff"), 1, 2, #items + 1, items)
+local function target_items(): { any }
+	return {
+		{ id = "diff-target=linear", label = "Linear (diff in browser)", logo = LINEAR, checked = diff_pref == "linear" },
+		{ id = "diff-target=github", label = "GitHub (diff in browser)", logo = GITHUB, checked = diff_pref == "github" },
+		{ id = "diff-target=tern", label = "Tern (GitHub view)", checked = diff_pref == "tern" },
+	}
+end
+
+-- The list a tab's PR icon opens: each PR with its state, checks and reviews; a click opens
+-- it where "Open PRs in" says.
+local function pr_list_items(t: Tab): { any }
+	local items: { any } = {}
+	for i, pr in t.prs do
+		local lines = { { text = STATUS_NAMES[pr.status] .. (if pr.line ~= "" then " · " .. pr.line else "") } }
+		for _, text in failed_lines(pr) do
+			table.insert(lines, { text = text, bad = true })
+		end
+		table.insert(items, { id = "pr=" .. i, label = "#" .. pr.number .. "  " .. pr.title, state = pr.state, status = pr.status, lines = lines })
+	end
+	if #t.prs > 0 then
+		table.insert(items, "-")
+		table.insert(items, { label = "Open PRs in", items = target_items() })
+	end
+	return items
 end
 
 local function color_items(current: string)
@@ -362,23 +522,26 @@ local function menu_items(row): { any }
 		if t.unread then { id = "read", label = "Mark as read" } else { id = "unread", label = "Mark as unread" },
 		"-",
 	}
-	local has_ticket = t.ticket ~= ""
-	if t.pr then
-		local open = open_items("pr", "PR")
-		if not has_ticket then
-			add_diff(open) -- no ticket menu to hold it
-		end
-		table.insert(items, { label = "PR #" .. t.pr.number, logo = GITHUB, items = open })
+	if #t.prs > 0 then
+		table.insert(items, { id = "pr-list", label = "Pull requests (" .. #t.prs .. ")…", logo = GITHUB })
 	end
-	if has_ticket then
-		local open = open_items("ticket", "ticket")
-		if t.pr then
-			add_diff(open)
-		end
-		table.insert(items, { label = t.ticket, logo = LINEAR, items = open })
+	for i, ticket in t.tickets do
+		table.insert(items, { label = ticket.id, logo = LINEAR, items = open_items("ticket", "ticket", i) })
+	end
+	if #t.prs > 0 then
+		table.insert(items, { label = "Open PRs in", items = target_items() })
 	end
 	if t.chat then
 		table.insert(items, { id = "link", label = "Link PR or ticket…" })
+	end
+	table.insert(items, { id = "tickets", label = "Show Linear tickets", checked = show_tickets, toggle = true })
+	table.insert(items, { id = "diff-button", label = "Show Diff button", checked = show_diff, toggle = true })
+	local states: { any } = {}
+	for _, s in SHOWN_STATES do
+		table.insert(states, { id = "pr-state=" .. s[1], label = s[2], checked = not hidden_states[s[1]], toggle = true })
+	end
+	table.insert(items, { label = "Show PRs", items = states })
+	if #items > 2 then
 		table.insert(items, "-")
 	end
 	for _, item in {
@@ -403,8 +566,9 @@ local function add_items(ui, parent: string, prefix: string, items: { any })
 		if item == "-" then
 			add(ui, key, parent, "div", "menu-line")
 		else
-			add(ui, key, parent, "button", "menu-item" .. (if item.destructive then " bad" else "") .. (if item.disabled then " off" else ""))
-			ui.attr(key, "role", if item.checked ~= nil then "menuitemradio" else "menuitem")
+			add(ui, key, parent, "button", "menu-item" .. (if item.destructive then " bad" else "") .. (if item.disabled then " off" else "")
+				.. (if item.lines then " tall" else ""))
+			ui.attr(key, "role", if item.toggle then "menuitemcheckbox" elseif item.checked ~= nil then "menuitemradio" else "menuitem")
 			ui.bind(key, "pointerenter")
 			ui.bind(key, "click")
 			if item.disabled then
@@ -413,17 +577,31 @@ local function add_items(ui, parent: string, prefix: string, items: { any })
 			if item.color then
 				add(ui, key .. ":dot", key, "span", "swatch c-" .. item.color)
 			end
-			if item.logo then
+			if item.state then
+				add(ui, key .. ":logo", key, "span", "menu-logo pr-state s-" .. item.state)
+				ui.svg(key .. ":logo", PR_ICONS[item.state])
+				add(ui, key .. ":st", key, "span", "pr-dot u-" .. item.status)
+			elseif item.logo then
 				add(ui, key .. ":logo", key, "span", "menu-logo")
 				ui.svg(key .. ":logo", item.logo)
 			end
-			add(ui, key .. ":name", key, "span", "menu-name")
+			local text = key
+			if item.lines then
+				text = key .. ":col"
+				add(ui, text, key, "span", "menu-col")
+			end
+			add(ui, key .. ":name", text, "span", "menu-name")
 			ui.text(key .. ":name", item.label)
+			for j, line in item.lines or {} do
+				add(ui, key .. ":l" .. j, text, "span", "menu-sub" .. (if line.bad then " bad" else ""))
+				ui.text(key .. ":l" .. j, line.text)
+			end
 			if item.checked ~= nil then
 				ui.attr(key, "aria-checked", if item.checked then "true" else "false")
 			end
-			if item.checked or item.items then
-				add(ui, key .. ":end", key, "span", "menu-end")
+			if item.checked ~= nil or item.items then
+				-- an unchecked toggle keeps its check, hidden, to show it when clicked
+				add(ui, key .. ":end", key, "span", if item.checked == false then "menu-end unchecked" else "menu-end")
 				ui.icon(key .. ":end", if item.items then "chev-r" else "check")
 			end
 			if item.items then
@@ -466,19 +644,23 @@ local function open_sub(ui, i: number)
 	ui.attr("menu:sub", "aria-label", menu.items[i].label)
 	add_items(ui, "menu:sub", "ms:", menu.items[i].items)
 	claim_keys(ui, "menu:sub") -- a layer of its own, so the menu's keys don't reach it
+	ui.bind("menu:sub", "focusin")
+	ui.bind("menu:sub", "focusout")
 	ui.layer("menu:sub", "menu", { trap = "none" })
 	ui.anchor("menu:sub", "mi:" .. i, { side = "right", gap = 2, dismiss = false })
 end
 
 -- Tern's own menus have no submenus here, so this one is drawn to match them.
-local function show_menu(ui, key: string, row)
+local function show_menu(ui, key: string, row, items: { any }?, cls: string?, point: boolean?)
 	hide_menu(ui)
-	local items = menu_items(row)
+	items = items or menu_items(row)
 	menu = { key = key, items = items, sub = nil, focus = "mi:1" }
-	add(ui, "menu", "", "div", "menu")
+	add(ui, "menu", "", "div", "menu" .. (if cls then " " .. cls else ""))
 	ui.attr("menu", "role", "menu")
 	ui.attr("menu", "aria-label", row.tab.label)
-	ui.bind("menu", "dismiss")
+	ui.bind("menu", "dismiss") -- only for presses inside the sidebar
+	ui.bind("menu", "focusin")
+	ui.bind("menu", "focusout")
 	add(ui, "menu:back", "menu", "div", "menu-back") -- a click outside closes it
 	ui.bind("menu:back", "pointerdown")
 	ui.bind("menu:back", "contextmenu")
@@ -486,7 +668,11 @@ local function show_menu(ui, key: string, row)
 	add_items(ui, "menu", "mi:", items)
 	-- "modal", because only then does it take the keyboard from the terminal.
 	ui.layer("menu", "menu", { focus = "mi:1", trap = "modal" })
-	ui.anchor("menu", key, { side = "below", gap = 0, point = row_at })
+	if point then
+		ui.anchor("menu", key, { side = "below", gap = 0, point = row_at })
+	else
+		ui.anchor("menu", key, { side = "below", gap = 0 })
+	end
 end
 
 -- The next item up or down from the one in focus, skipping lines and disabled ones.
@@ -522,6 +708,20 @@ local function menu_event(ui, ev)
 	local row = menu and tabs[menu.key]
 	if not menu or not row or ev.key == "menu:back" or ev.ev == "dismiss" then
 		hide_menu(ui)
+		return
+	end
+	if ev.ev == "focusin" then
+		menu.left = nil
+		return
+	elseif ev.ev == "focusout" then
+		-- Focus moving between items comes straight back; a press in a pane takes it away.
+		local left = {}
+		menu.left = left
+		ui.after(0, function(later)
+			if menu and menu.left == left then
+				hide_menu(later)
+			end
+		end)
 		return
 	end
 	local prefix, at = string.match(if ev.ev == "shortcut" then menu.focus else ev.key, "^(m[is]:)(%d+)$")
@@ -561,6 +761,12 @@ local function menu_event(ui, ev)
 	elseif ev.ev == "click" and not item.disabled then
 		if item.items then
 			open_sub(ui, i)
+		elseif item.toggle then
+			-- A checkbox flips in place, so several can change before the menu closes.
+			item.checked = not item.checked
+			ui.attr(ev.key, "aria-checked", if item.checked then "true" else "false")
+			ui.classes(ev.key .. ":end", if item.checked then "menu-end" else "menu-end unchecked")
+			choose(ui, menu.key, row, item.id)
 		else
 			local key = menu.key
 			hide_menu(ui)
@@ -627,18 +833,28 @@ local function tab_event(ui, ev, row)
 	elseif ev.ev == "click" then
 		if ev.target == "close:" .. id then
 			ask_close(ui, ev.key, row)
-		elseif row.tab.pr and (ev.target == "df:" .. id or ev.target == "dfi:" .. id or ev.target == "dfn:" .. id) then
-			ui.send(ev.key, "diff", id .. "\ttern")
-		elseif row.tab.ticket ~= "" and (ev.target == "tk:" .. id or ev.target == "tkh:" .. id or ev.target == "tkn:" .. id) then
-			ui.send(ev.key, "ticket", id)
-		elseif row.tab.pr and (ev.target == "pr:" .. id or ev.target == "pri:" .. id or ev.target == "prn:" .. id or ev.target == "prb:" .. id) then
-			ui.send(ev.key, "pr", id)
+		elseif #row.tab.prs > 0 and (ev.target == "df:" .. id or ev.target == "dfi:" .. id or ev.target == "dfn:" .. id) then
+			ui.send(ev.key, "pr", id .. "\t1")
+		elseif string.match(ev.target, "^tk:" .. id .. ":%d+$") or string.match(ev.target, "^tkh:" .. id .. ":%d+$")
+			or string.match(ev.target, "^tkn:" .. id .. ":%d+$") then
+			local index = tonumber(string.match(ev.target, ":(%d+)$")) or 1
+			ui.send(ev.key, "ticket", id .. "\tbrowser:" .. index)
+		elseif ev.target == "pr:" .. id or ev.target == "pri:" .. id or ev.target == "prbar:" .. id then
+			if #row.tab.prs > 0 then
+				local at_point = ev.x ~= nil and ev.y ~= nil
+				if at_point then
+					row_at = { ev.x, ev.y }
+				end
+				show_menu(ui, ev.key, row, pr_list_items(row.tab), "pr-menu", at_point)
+			else
+				ui.send(ev.key, "open", id)
+			end
 		else
 			ui.send(ev.key, "open", id)
 		end
 	elseif ev.ev == "contextmenu" then
 		row_at = { ev.x, ev.y }
-		show_menu(ui, ev.key, row)
+		show_menu(ui, ev.key, row, nil, nil, true)
 	elseif ev.ev == "confirm" then
 		if ev.value == "confirm" then
 			ui.send(ev.key, "close", id)
@@ -648,7 +864,9 @@ end
 
 function choose(ui, key: string, row, value: string)
 	local choice, arg = string.match(value, "^([^=]+)=?(.*)$")
-	if choice == "ask-close" then
+	if choice == "pr-list" then
+		show_menu(ui, key, row, pr_list_items(row.tab), "pr-menu", false)
+	elseif choice == "ask-close" then
 		ask_close(ui, key, row)
 	elseif string.sub(choice, 1, 2) == "s:" then
 		ui.send(key, choice, row.group.id)
