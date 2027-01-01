@@ -415,6 +415,7 @@
 .u-comments { --dot: light-dark(#bc4c00, #db6d28); }
 .u-review { --dot: light-dark(#0969da, #4493f8); }
 .u-conflicts { --dot: light-dark(#d1242f, #f85149); }
+.u-yours { --dot: light-dark(#bf3989, #db61a2); } /* a draft handed to you, in Primer's pink */
 .pr,
 .tip-pr-i,
 .pr-state {
@@ -450,7 +451,8 @@
 .pr-dot.u-ci,
 .pr-dot.u-comments,
 .pr-dot.u-review,
-.pr-dot.u-conflicts {
+.pr-dot.u-conflicts,
+.pr-dot.u-yours {
 	display: block;
 }
 /* Read by screen readers, not drawn. */

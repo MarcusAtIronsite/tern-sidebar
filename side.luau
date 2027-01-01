@@ -31,7 +31,7 @@ local MAX_FAILED = 3 -- failing checks listed under a PR
 -- What each status (links.luau's status_of) says.
 local STATUS_NAMES = {
 	ready = "Ready to merge", waiting = "Approved, checks running", ci = "Approved, checks failing", conflicts = "Approved, has conflicts",
-	comments = "Comments to resolve", review = "Needs approval", draft = "Draft", queued = "Queued",
+	comments = "Comments to resolve", review = "Needs approval", yours = "Ready for your review", draft = "Draft", queued = "Queued",
 	merged = "Merged", closed = "Closed",
 }
 local SHOWN_STATES = { { "open", "Open" }, { "draft", "Draft" }, { "merging", "Queued" }, { "merged", "Merged" }, { "closed", "Closed" } }

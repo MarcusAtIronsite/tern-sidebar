@@ -250,7 +250,7 @@ local function pane_requests(pane: string)
 end
 
 local FIELDS = [[fragment P on PullRequest{id number title url state isDraft isInMergeQueue reviewDecision mergeable headRefName headRefOid baseRefName
-latestOpinionatedReviews(first:20){nodes{state}} comments(first:20){nodes{body}} reviewThreads(first:50){nodes{isResolved}}
+latestOpinionatedReviews(first:20){nodes{state}} comments(first:20){nodes{body}} reviewThreads(first:50){nodes{isResolved}} labels(first:20){nodes{name}}
 commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:1){
 checkRunCountsByState{state count} statusContextCountsByState{state count}}}}}}}]]
 
@@ -344,10 +344,15 @@ local function summary(p, repo)
 			table.insert(parts, unresolved .. (if unresolved == 1 then " unresolved comment" else " unresolved comments"))
 		end
 	end
+	-- The review minions label a draft once it is ready for you (omp-pr-watch).
+	local handed = false
+	for _, label in if state == "draft" and is_map(p.labels) then p.labels.nodes else {} do
+		handed = handed or label.name == "ready-for-human-review"
+	end
 	return {
 		id = p.id, number = p.number, title = p.title, url = p.url, state = state, checks = checks,
 		approved = approved, changes = changes, unresolved = unresolved, conflicts = conflicts,
-		facts = parts, approvals = approvals, approval_at = approval_at,
+		facts = parts, approvals = approvals, approval_at = approval_at, handed = handed,
 		ticket = ticket_in(p.title) or ticket_in(p.headRefName),
 		repo = repo, base = p.baseRefName,
 	}
@@ -355,9 +360,10 @@ end
 
 -- How close a PR is to merging, easiest to unblock first: it can merge, it waits on running
 -- checks, it is approved but its checks failed or it has merge conflicts, it has comments to
--- resolve, it needs approvals, it is a draft. Ironsite's Approvals check failing means it still
--- needs approvals, whatever the reviews say, so that failure alone doesn't count as failed checks.
-local STATUSES = { "ready", "waiting", "ci", "conflicts", "comments", "review", "draft", "queued", "merged", "closed" }
+-- resolve, it needs approvals, it is a draft the minions handed to you, it is a draft. Ironsite's
+-- Approvals check failing means it still needs approvals, whatever the reviews say, so that failure
+-- alone doesn't count as failed checks.
+local STATUSES = { "ready", "waiting", "ci", "conflicts", "comments", "review", "yours", "draft", "queued", "merged", "closed" }
 local STATUS_RANK = {}
 for i, s in STATUSES do
 	STATUS_RANK[s] = i
@@ -383,6 +389,8 @@ end
 local function status_of(pr): string
 	if pr.state == "merging" then
 		return "queued"
+	elseif pr.handed then
+		return "yours"
 	elseif pr.state ~= "open" then
 		return pr.state -- draft, merged or closed
 	end
@@ -488,52 +496,64 @@ local function read_failures(ids: { string }, refresh)
 	end)
 end
 
+-- Requests per GraphQL call. A window's all at once (172 requests, 30 KB, once the worked-on
+-- branches of many chats add up) times out on GitHub's side: 502, 504 or an empty body.
+local GITHUB_BATCH = 20
+
 local function read_github(wanted, refresh)
-	local parts, keys = {}, {}
-	for key, item in wanted do
-		table.insert(keys, key)
-		table.insert(parts, "q" .. #keys .. ":" .. item.query)
+	local all = {}
+	for key in wanted do
+		table.insert(all, key)
 	end
 	github_busy = true
 	github_at = os.time()
-	local query = "query{" .. table.concat(parts, "\n") .. "}\n" .. FIELDS
-	tern.process.run({ "/bin/sh", "-c", GH, "gh", query }, { timeout_ms = 20000 }, function(result, later)
-		github_busy = false
-		-- One bad part (a deleted repo, say) still answers the others.
-		local ok, answer = pcall(tern.json.decode, result.stdout)
-		if not ok or not is_map(answer) or not is_map(answer.data) then
-			print("GitHub didn't answer", result.status, string.sub(result.stderr or "", 1, 200))
-			return
-		end
+	local pending = math.ceil(#all / GITHUB_BATCH)
+	for first = 1, #all, GITHUB_BATCH do
+		local keys = table.move(all, first, math.min(first + GITHUB_BATCH - 1, #all), 1, {})
+		local parts = {}
 		for i, key in keys do
-			local part = answer.data["q" .. i]
-			if is_map(part) then
-				local fine, prs = pcall(pick, wanted[key].link, part)
-				if fine then
-					found[key] = prs
-				else
-					print("couldn't read a pull request", prs)
+			table.insert(parts, "q" .. i .. ":" .. wanted[key].query)
+		end
+		local query = "query{" .. table.concat(parts, "\n") .. "}\n" .. FIELDS
+		tern.process.run({ "/bin/sh", "-c", GH, "gh", query }, { timeout_ms = 20000 }, function(result, later)
+			pending -= 1
+			github_busy = pending > 0
+			-- One bad part (a deleted repo, say) still answers the others.
+			local ok, answer = pcall(tern.json.decode, result.stdout)
+			if not ok or not is_map(answer) or not is_map(answer.data) then
+				print("GitHub didn't answer", result.status, string.sub(result.stderr or "", 1, 200))
+				return
+			end
+			for i, key in keys do
+				local part = answer.data["q" .. i]
+				if is_map(part) then
+					local fine, prs = pcall(pick, wanted[key].link, part)
+					if fine then
+						found[key] = prs
+					else
+						print("couldn't read a pull request", prs)
+					end
 				end
 			end
-		end
-		local failing, seen_id = {}, {}
-		for _, key in keys do
-			for _, pr in if is_map(found[key]) then found[key] else {} do
-				if pr.checks ~= "fail" then
-					failures[pr.id or ""] = nil
-				elseif pr.id and not seen_id[pr.id] then
-					seen_id[pr.id] = true
-					table.insert(failing, pr.id)
+			local failing, seen_id = {}, {}
+			for _, key in keys do
+				for _, pr in if is_map(found[key]) then found[key] else {} do
+					if pr.checks ~= "fail" then
+						failures[pr.id or ""] = nil
+					elseif pr.id and not seen_id[pr.id] then
+						seen_id[pr.id] = true
+						table.insert(failing, pr.id)
+					end
 				end
 			end
-		end
-		for i = 1, #failing, FAILURE_BATCH do
-			read_failures(table.move(failing, i, math.min(i + FAILURE_BATCH - 1, #failing), 1, {}), refresh)
-		end
-		if later then
-			refresh(later)
-		end
-	end)
+			for i = 1, #failing, FAILURE_BATCH do
+				read_failures(table.move(failing, i, math.min(i + FAILURE_BATCH - 1, #failing), 1, {}), refresh)
+			end
+			if later then
+				refresh(later)
+			end
+		end)
+	end
 end
 
 -- Called on every refresh with the chats there are: { pane, cwd, title, busy, worked }.
